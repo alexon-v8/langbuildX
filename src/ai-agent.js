@@ -10,6 +10,7 @@ import { VALID_ACTIONS, VALID_OPERATORS, cloneIR, validateIR } from "./ir-schema
 import { compile } from "./compiler.js";
 import { runInSandbox } from "./sandbox.js";
 import { normalizeBaseUrl } from "./ai-connector.js";
+import { aiFetch } from "./platform.js";
 
 export const MAX_REPAIR_RETRIES = 3;
 
@@ -428,7 +429,7 @@ export async function runArchitectAgent({ prompt, currentIR, engineConfig, signa
 
     let rawContent = "";
     try {
-      const res = await fetch(`${normalized}/chat/completions`, {
+      const res = await aiFetch(`${normalized}/chat/completions`, {
         method: "POST",
         headers: buildAuthHeaders(engineConfig.apiKey),
         body: JSON.stringify({

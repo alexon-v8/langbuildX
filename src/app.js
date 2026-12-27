@@ -34,6 +34,7 @@ import {
   createUndoSnapshot,
   runArchitectAgent,
 } from "./ai-agent.js";
+import { isNative, platform, openFile } from "./platform.js";
 
 const STORAGE_HIDE_WELCOME = "langbuildx_hide_welcome";
 
@@ -226,6 +227,7 @@ const dom = {
   engineDrawer: document.getElementById("engine-drawer"),
   engineCloseBtn: document.getElementById("engine-close-btn"),
   engineStatusPill: document.getElementById("engine-status-pill"),
+  engineNativeBadge: document.getElementById("engine-native-badge"),
   engineTabs: Array.from(document.querySelectorAll("[data-engine-tab]")),
   enginePanels: {
     link: document.getElementById("engine-panel-link"),
@@ -1148,8 +1150,26 @@ function setupSaveExportDropdown() {
     setStatus("Exported .langpack.json", "ok");
   });
 
-  dom.importLangpackBtn.addEventListener("click", () => {
+  dom.importLangpackBtn.addEventListener("click", async () => {
     setOpen(false);
+    if (isNative) {
+      try {
+        const picked = await openFile({
+          name: "langbuildX Language Pack",
+          extensions: ["json"],
+        });
+        if (!picked) return;
+        importLangpackText(picked.content, picked.name || "language.langpack.json");
+      } catch {
+        renderErrorCard({
+          title: "Couldn't open language pack",
+          message: "Unable to read the selected file.",
+          suggestion: "Try selecting the .langpack.json file again.",
+        });
+        setStatus("Import failed", "error");
+      }
+      return;
+    }
     dom.importLangpackInput.value = "";
     dom.importLangpackInput.click();
   });
@@ -1716,17 +1736,35 @@ function renderEngineResult({ kind = "loading", title = "", message = "", hint =
   dom.engineResultBox.dataset.kind = kind;
   dom.engineResultBox.innerHTML = "";
 
+  const isCorsTip = (text) => /OLLAMA_ORIGINS|\bCORS\b/i.test(String(text || ""));
+  const nativeHint = "Make sure Ollama or llama-server is running locally on that port.";
+
+  let displayMessage = message;
+  let displayHint = hint;
+  let cmdText = command || extractCommandFromHint(hint);
+
+  if (isNative) {
+    if (isCorsTip(displayMessage)) {
+      displayMessage = nativeHint;
+    }
+    if (isCorsTip(displayHint)) {
+      displayHint = nativeHint;
+    }
+    if (isCorsTip(cmdText)) {
+      cmdText = "";
+    }
+  }
+
   if (title) {
     dom.engineResultBox.appendChild(el("p", "engine-result-title", title));
   }
-  if (message) {
-    dom.engineResultBox.appendChild(el("p", "engine-result-msg", message));
+  if (displayMessage) {
+    dom.engineResultBox.appendChild(el("p", "engine-result-msg", displayMessage));
   }
-  if (hint) {
-    dom.engineResultBox.appendChild(el("p", "engine-result-tip", hint));
+  if (displayHint && (!isNative || displayHint !== displayMessage)) {
+    dom.engineResultBox.appendChild(el("p", "engine-result-tip", displayHint));
   }
 
-  const cmdText = command || extractCommandFromHint(hint);
   if (cmdText) {
     dom.engineResultBox.appendChild(
       buildCommandCard({ label: "Quick Fix Command", code: cmdText })
@@ -1878,7 +1916,11 @@ async function handleEngineTestConnection() {
       renderEngineResult({
         kind: "error",
         title: `Unreachable (${res.message})`,
-        message: res.hint || "Check the Server URL, API key, or CORS settings.",
+        message:
+          res.hint ||
+          (isNative
+            ? "Make sure Ollama or llama-server is running locally on that port."
+            : "Check the Server URL, API key, or CORS settings."),
         hint: res.hint,
       });
     }
@@ -1929,6 +1971,13 @@ async function handleEnginePingChat() {
 
 function setupEngineDrawer() {
   if (!dom.engineDrawer || !dom.engineBtn) return;
+
+  if (dom.engineNativeBadge) {
+    dom.engineNativeBadge.hidden = !isNative;
+    if (isNative) {
+      dom.engineNativeBadge.dataset.platform = platform;
+    }
+  }
 
   // Render Quick Preset pills from AI_PRESETS
   dom.enginePresets.innerHTML = "";

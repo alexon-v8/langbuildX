@@ -1,0 +1,293 @@
+/**
+ * langbuildX — Cross-Platform Native Bridge
+ * Zero-dependency ES2022 module.
+ * Automatically detects Tauri v2 (desktop / Android) vs standard web browser.
+ */
+
+const hasTauri = typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
+const userAgent = typeof navigator !== "undefined" ? (navigator.userAgent || "") : "";
+
+/** @type {boolean} */
+export const isNative = hasTauri;
+
+/** @type {"web" | "desktop" | "android"} */
+export const platform = hasTauri
+  ? /Android/i.test(userAgent)
+    ? "android"
+    : "desktop"
+  : "web";
+
+function getInvoke() {
+  if (typeof window === "undefined") return null;
+  return window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke || null;
+}
+
+function normalizeHeaders(headers) {
+  const out = {};
+  if (!headers) return out;
+
+  if (typeof Headers !== "undefined" && headers instanceof Headers) {
+    headers.forEach((value, key) => {
+      out[key] = String(value);
+    });
+    return out;
+  }
+
+  if (Array.isArray(headers)) {
+    for (const pair of headers) {
+      if (Array.isArray(pair) && pair.length >= 2) {
+        out[String(pair[0])] = String(pair[1]);
+      }
+    }
+    return out;
+  }
+
+  if (typeof headers === "object") {
+    for (const [key, value] of Object.entries(headers)) {
+      if (value !== undefined && value !== null) {
+        out[key] = String(value);
+      }
+    }
+  }
+  return out;
+}
+
+function createAbortError(message = "The operation was aborted.") {
+  if (typeof DOMException === "function") {
+    return new DOMException(message, "AbortError");
+  }
+  const err = new Error(message);
+  err.name = "AbortError";
+  return err;
+}
+
+function inferMimeType(filename, extFilter) {
+  if (extFilter && typeof extFilter.mimeType === "string" && extFilter.mimeType.trim()) {
+    return extFilter.mimeType;
+  }
+  const lower = String(filename || "").toLowerCase();
+  if (lower.endsWith(".json")) return "application/json;charset=utf-8";
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html;charset=utf-8";
+  if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "text/javascript;charset=utf-8";
+  return "text/plain;charset=utf-8";
+}
+
+function triggerBrowserDownload(filename, content, mimeType) {
+  if (typeof document === "undefined" || typeof Blob === "undefined" || typeof URL === "undefined") {
+    return false;
+  }
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.rel = "noopener";
+  link.style.display = "none";
+  document.body.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    document.body.removeChild(link);
+    setTimeout(() => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore cleanup errors in restricted environments.
+      }
+    }, 1000);
+  }
+  return true;
+}
+
+/**
+ * Save a text file via native Tauri dialog or browser Blob download fallback.
+ * @param {string} filename
+ * @param {string} content
+ * @param {{ name?: string, extensions?: string[], mimeType?: string }} [extFilter]
+ * @returns {Promise<{ saved: boolean, path: string | null, cancelled: boolean }>}
+ */
+export async function saveFile(
+  filename,
+  content,
+  extFilter = { name: "File", extensions: ["txt"] }
+) {
+  const invoke = isNative ? getInvoke() : null;
+  if (invoke) {
+    const path = await invoke("save_file_dialog", {
+      filename,
+      content,
+      filterName: extFilter?.name || "File",
+      extensions: Array.isArray(extFilter?.extensions) ? extFilter.extensions : ["txt"],
+    });
+    return { saved: Boolean(path), path: path || null, cancelled: !path };
+  }
+
+  const mimeType = inferMimeType(filename, extFilter);
+  const ok = triggerBrowserDownload(filename, content, mimeType);
+  return { saved: ok, path: ok ? filename : null, cancelled: false };
+}
+
+/**
+ * Open a text file via native Tauri dialog or temporary browser <input type="file">.
+ * @param {{ name?: string, extensions?: string[] }} [extFilter]
+ * @returns {Promise<{ name: string, path: string, content: string } | null>}
+ */
+export async function openFile(extFilter = { name: "JSON", extensions: ["json"] }) {
+  const invoke = isNative ? getInvoke() : null;
+  if (invoke) {
+    const result = await invoke("open_file_dialog", {
+      filterName: extFilter?.name || "JSON",
+      extensions: Array.isArray(extFilter?.extensions) ? extFilter.extensions : ["json"],
+    });
+    if (!result) return null;
+    return {
+      name: typeof result.name === "string" ? result.name : "",
+      path: typeof result.path === "string" ? result.path : "",
+      content: typeof result.content === "string" ? result.content : "",
+    };
+  }
+
+  if (typeof document === "undefined") {
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.style.display = "none";
+    const exts = Array.isArray(extFilter?.extensions) ? extFilter.extensions : [];
+    if (exts.length > 0) {
+      input.accept = exts.map((ext) => (ext.startsWith(".") ? ext : `.${ext}`)).join(",");
+    }
+
+    let settled = false;
+    const cleanup = () => {
+      if (input.parentNode) {
+        input.parentNode.removeChild(input);
+      }
+    };
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+
+    input.addEventListener(
+      "change",
+      async () => {
+        const file = input.files?.[0];
+        if (!file) {
+          finish(null);
+          return;
+        }
+        try {
+          const content = await file.text();
+          finish({ name: file.name, path: file.name, content });
+        } catch {
+          finish(null);
+        }
+      },
+      { once: true }
+    );
+
+    input.addEventListener(
+      "cancel",
+      () => {
+        finish(null);
+      },
+      { once: true }
+    );
+
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+/**
+ * Perform an HTTP request for AI endpoints.
+ * In Tauri native mode, routes through Rust reqwest command to bypass WebView CORS.
+ * In browser mode, delegates directly to global fetch().
+ * @param {string} url
+ * @param {RequestInit} [options]
+ * @returns {Promise<{ ok: boolean, status: number, statusText: string, text(): Promise<string>, json(): Promise<any> } | Response>}
+ */
+export async function aiFetch(url, options = {}) {
+  const invoke = isNative ? getInvoke() : null;
+  if (!invoke) {
+    return fetch(url, options);
+  }
+
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const reqPromise = invoke("ai_http_request", {
+    url,
+    method: options.method || "GET",
+    headers: normalizeHeaders(options.headers),
+    body: typeof options.body === "string" ? options.body : null,
+  });
+
+  let onAbort = null;
+  const raw = signal
+    ? await new Promise((resolve, reject) => {
+        onAbort = () => reject(createAbortError());
+        signal.addEventListener("abort", onAbort, { once: true });
+        reqPromise.then(resolve, reject);
+      }).finally(() => {
+        if (onAbort) {
+          signal.removeEventListener("abort", onAbort);
+        }
+      })
+    : await reqPromise;
+
+  const bodyText = typeof raw?.body === "string" ? raw.body : "";
+  return {
+    ok: Boolean(raw?.ok),
+    status: Number(raw?.status ?? 0),
+    statusText: typeof raw?.status_text === "string" ? raw.status_text : "",
+    async text() {
+      return bodyText;
+    },
+    async json() {
+      return JSON.parse(bodyText);
+    },
+  };
+}
+
+/**
+ * Probe a local AI server and return elapsed latency in ms.
+ * @param {string} url
+ * @returns {Promise<number>}
+ */
+export async function checkLocalServer(url) {
+  const invoke = isNative ? getInvoke() : null;
+  if (invoke) {
+    return invoke("check_local_server", { url });
+  }
+  const start =
+    typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+  await aiFetch(url, { method: "GET" });
+  const end =
+    typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+  return Math.max(0, Math.round(end - start));
+}
+
+/**
+ * Launch a local llama-server process (Tauri desktop only).
+ * @param {string[]} args
+ * @returns {Promise<any>}
+ */
+export async function launchLlamaServer(args) {
+  const invoke = isNative && platform === "desktop" ? getInvoke() : null;
+  if (invoke) {
+    return invoke("launch_llama_server", { args });
+  }
+  throw new Error("Launching local binaries is only supported in the desktop app.");
+}

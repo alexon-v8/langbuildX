@@ -4,6 +4,7 @@
  */
 
 import { validateIR, cloneIR, IR_VERSION } from "./ir-schema.js";
+import { saveFile } from "./platform.js";
 
 export const STORAGE_KEY = "langbuildx_studio_state_v1";
 
@@ -51,36 +52,6 @@ function getSafeLocalStorage() {
   } catch {
     return null;
   }
-}
-
-/**
- * Triggers a browser Blob download and cleans up the object URL.
- */
-function triggerBlobDownload(content, filename, mimeType) {
-  if (typeof document === "undefined" || typeof Blob === "undefined" || typeof URL === "undefined") {
-    return false;
-  }
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.rel = "noopener";
-  link.style.display = "none";
-  document.body.appendChild(link);
-  try {
-    link.click();
-  } finally {
-    document.body.removeChild(link);
-    setTimeout(() => {
-      try {
-        URL.revokeObjectURL(url);
-      } catch {
-        // Ignore cleanup errors in restricted environments.
-      }
-    }, 1000);
-  }
-  return true;
 }
 
 /**
@@ -206,7 +177,7 @@ export function exportLangpack(ir, sampleCode) {
 
   const filename = `${slugifyName(clonedIR?.meta?.name)}.langpack.json`;
   const jsonText = JSON.stringify(envelope, null, 2);
-  triggerBlobDownload(jsonText, filename, "application/json;charset=utf-8");
+  void saveFile(filename, jsonText, { name: "langbuildX Language Pack", extensions: ["json"] });
   return envelope;
 }
 
@@ -739,6 +710,6 @@ export function buildStandaloneHTML({ ir, code, compiledJs }) {
 export function exportStandaloneHTML(payload) {
   const html = buildStandaloneHTML(payload);
   const filename = `${slugifyName(payload?.ir?.meta?.name)}-app.html`;
-  triggerBlobDownload(html, filename, "text/html;charset=utf-8");
+  void saveFile(filename, html, { name: "HTML Application", extensions: ["html"] });
   return html;
 }

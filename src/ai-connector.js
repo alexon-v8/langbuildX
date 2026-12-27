@@ -6,6 +6,8 @@
 export const ENGINE_STORAGE_KEY = "langbuildx_engine_config_v1";
 export const ENGINE_SESSION_KEY = "langbuildx_engine_session_key_v1";
 
+import { aiFetch } from "./platform.js";
+
 export const AI_PRESETS = [
   {
     id: "ollama",
@@ -357,7 +359,7 @@ export async function fetchModels({ baseUrl, apiKey = "", timeoutMs = 10000 } = 
   const start = nowMs();
 
   try {
-    const res = await fetch(`${normalized}/models`, {
+    const res = await aiFetch(`${normalized}/models`, {
       method: "GET",
       headers: buildHeaders(apiKey, { Accept: "application/json" }),
       signal: controller.signal,
@@ -484,7 +486,7 @@ export async function pingChat({ baseUrl, apiKey = "", modelId, timeoutMs = 1500
   const start = nowMs();
 
   try {
-    const res = await fetch(`${normalized}/chat/completions`, {
+    const res = await aiFetch(`${normalized}/chat/completions`, {
       method: "POST",
       headers: buildHeaders(apiKey, {
         "Content-Type": "application/json",
