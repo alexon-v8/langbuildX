@@ -46,6 +46,9 @@
     </div>
   </dialog>
 
+  <!-- Hidden file input for .langpack.json import -->
+  <input type="file" id="import-langpack-input" accept=".json,.langpack.json" hidden>
+
   <!-- Top Bar (56px) -->
   <header class="topbar">
     <div class="topbar-left">
@@ -94,7 +97,52 @@
     </div>
 
     <div class="topbar-right">
+      <span id="save-indicator" class="save-indicator" aria-live="polite">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 6L9 17l-5-5"/>
+        </svg>
+        <span>Saved locally</span>
+      </span>
+
       <span id="status-pill" class="status-pill" data-state="ready" role="status" aria-live="polite">Ready</span>
+
+      <!-- Save / Export Dropdown -->
+      <div class="dropdown-wrap" id="save-export-wrap">
+        <button
+          type="button"
+          id="save-export-btn"
+          class="topbar-action-btn"
+          aria-haspopup="menu"
+          aria-expanded="false"
+          aria-controls="save-export-dropdown"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span>Save/Export</span>
+          <svg class="caret-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9"/>
+          </svg>
+        </button>
+
+        <div id="save-export-dropdown" class="dropdown-menu" role="menu" aria-labelledby="save-export-btn" hidden>
+          <button type="button" role="menuitem" id="export-langpack-btn" class="dropdown-item">
+            <span class="dropdown-item-title">Export Language (.langpack.json)</span>
+            <span class="dropdown-item-desc">Save your rules, operators &amp; sample code</span>
+          </button>
+          <button type="button" role="menuitem" id="import-langpack-btn" class="dropdown-item">
+            <span class="dropdown-item-title">Import Language (.langpack.json)</span>
+            <span class="dropdown-item-desc">Load a saved language file (or drag &amp; drop)</span>
+          </button>
+          <div class="dropdown-divider" role="separator"></div>
+          <button type="button" role="menuitem" id="export-html-btn" class="dropdown-item">
+            <span class="dropdown-item-title">Download Runnable App (.html)</span>
+            <span class="dropdown-item-desc">Single offline HTML file with your program</span>
+          </button>
+        </div>
+      </div>
 
       <!-- Placeholder slots wired in Phases 3-4 -->
       <div class="future-slots" aria-label="Upcoming tools">
@@ -104,7 +152,6 @@
           </svg>
           <span>AI Architect</span>
         </button>
-        <button type="button" class="ghost-btn" disabled title="Save / Export — coming in Phase 3">Save/Export</button>
         <button type="button" class="ghost-btn" disabled title="Engine — coming in Phase 4">Engine</button>
       </div>
     </div>
@@ -119,19 +166,82 @@
 
   <!-- Main 3-Pane Workspace -->
   <main id="workspace" class="workspace" data-active-pane="code">
-    <!-- Left Pane (30%): Language Rules -->
+    <!-- Drag-and-drop overlay for .langpack.json import -->
+    <div id="drop-zone-overlay" class="drop-zone-overlay" hidden aria-hidden="true">
+      <div class="drop-zone-card">
+        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="17 8 12 3 7 8"/>
+          <line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
+        <p class="drop-zone-title">Drop your .langpack.json file</p>
+        <p class="drop-zone-sub">We'll validate and load your language rules automatically</p>
+      </div>
+    </div>
+
+    <!-- Left Pane (30%): Visual Rule Builder -->
     <section id="pane-rules" class="pane pane-rules" aria-labelledby="rules-heading">
       <div class="pane-header">
         <h2 id="rules-heading" class="pane-title">Language Rules</h2>
         <span id="block-style-badge" class="meta-badge">indent</span>
       </div>
+
+      <!-- Quick Style Bar (pinned at top of Left Pane) -->
+      <div class="quick-style-bar" aria-label="Language style settings">
+        <label class="style-toggle" title="Toggle whether keywords care about UPPERCASE vs lowercase">
+          <input type="checkbox" id="style-case-sensitive">
+          <span>Case Sensitive</span>
+        </label>
+
+        <label class="style-field" for="style-comment-prefix">
+          <span class="style-field-label">Comment</span>
+          <input
+            type="text"
+            id="style-comment-prefix"
+            class="style-input style-input-sm"
+            placeholder="#"
+            spellcheck="false"
+            aria-label="Comment prefix"
+          >
+        </label>
+
+        <label class="style-field" for="style-block-style">
+          <span class="style-field-label">Blocks</span>
+          <select id="style-block-style" class="style-select" aria-label="Block style">
+            <option value="indent">Indentation</option>
+            <option value="end_keyword">End word</option>
+          </select>
+        </label>
+
+        <label class="style-field" id="style-end-keyword-wrap" for="style-end-keyword" hidden>
+          <span class="style-field-label">End word</span>
+          <input
+            type="text"
+            id="style-end-keyword"
+            class="style-input style-input-sm"
+            placeholder="end"
+            spellcheck="false"
+            aria-label="Block end keyword"
+          >
+        </label>
+      </div>
+
+      <!-- Collapsible Accordion Categories -->
       <div id="rules-scroll" class="pane-body rules-body">
-        <p class="helper-text">These active rules power your language compiler. Visual card editing arrives in Phase 2.</p>
-        <div id="rules-meta-card" class="soft-card meta-card"></div>
-        <div class="section-label">Custom Operators</div>
-        <div id="operators-grid" class="operators-grid"></div>
-        <div class="section-label">Statement Rules</div>
-        <div id="rules-list" class="rules-list"></div>
+        <div id="rules-accordions" class="rules-accordions">
+          <!-- Populated dynamically by app.js -->
+        </div>
+      </div>
+
+      <!-- Sticky Bottom Cheat-Sheet Strip -->
+      <div class="cheatsheet-strip" aria-label="Quick insert cheat-sheet">
+        <div class="cheatsheet-header">
+          <span class="cheatsheet-label">Cheat-Sheet</span>
+          <span class="cheatsheet-hint">Click to insert</span>
+        </div>
+        <div id="cheatsheet-chips" class="cheatsheet-chips">
+          <!-- Populated dynamically by app.js -->
+        </div>
       </div>
     </section>
 
@@ -144,7 +254,7 @@
         <span id="editor-hint" class="header-meta">Tab = 2 spaces</span>
       </div>
 
-      <div class="editor-shell">
+      <div class="editor-shell" id="editor-shell">
         <div class="editor-gutter" id="editor-gutter" aria-hidden="true"></div>
         <div class="editor-stack">
           <div class="editor-highlight-layer" id="editor-highlight-layer" aria-hidden="true"></div>

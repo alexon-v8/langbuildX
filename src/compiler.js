@@ -28,6 +28,51 @@ function isWordCharStart(ch) {
   return /[\p{L}\p{N}_]/u.test(ch);
 }
 
+const SLOT_PATTERN_SOURCE = "\\{([a-zA-Z_][a-zA-Z0-9_]*)\\}";
+const MAX_MACRO_DEPTH = 8;
+
+/**
+ * Extract ordered {slot} placeholder names from a rule pattern string.
+ * Example: extractRuleSlots("say {value}") -> ["value"]
+ */
+export function extractRuleSlots(pattern) {
+  if (typeof pattern !== "string") return [];
+  const slotNames = [];
+  const slotRe = new RegExp(SLOT_PATTERN_SOURCE, "g");
+  let match;
+  while ((match = slotRe.exec(pattern)) !== null) {
+    slotNames.push(match[1]);
+  }
+  return slotNames;
+}
+
+/**
+ * Return the first present slot value matching any of the given alias names.
+ */
+function getSlot(slots, ...names) {
+  if (!slots) return "";
+  for (const name of names) {
+    if (Object.prototype.hasOwnProperty.call(slots, name) && slots[name] !== undefined && slots[name] !== null) {
+      return slots[name];
+    }
+  }
+  return "";
+}
+
+/**
+ * Heuristic check for whether a MACRO template is direct JavaScript runtime code
+ * (vs. source-level syntax that should be compiled recursively through IR rules).
+ */
+function looksLikeJsMacroTemplate(template) {
+  const trimmed = String(template ?? "").trim();
+  if (!trimmed) return false;
+  return (
+    /\b(__print|__step|__canvas\.|__line\s*=|Math\.)/.test(trimmed) ||
+    (/^(let|const|var|if|for|while|return)\b/.test(trimmed) && /[;{}]/.test(trimmed)) ||
+    (/^[a-zA-Z_$][a-zA-Z0-9_$]*\s*\(/.test(trimmed) && trimmed.endsWith(";"))
+  );
+}
+
 /**
  * Compile a rule pattern like "set {name} to {expr}" into a Unicode-aware RegExp
  * plus the ordered list of slot names.
@@ -36,7 +81,7 @@ function compileRulePattern(pattern, caseSensitive) {
   const slotNames = [];
   let regexStr = "^";
   let lastIndex = 0;
-  const slotRe = /\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g;
+  const slotRe = new RegExp(SLOT_PATTERN_SOURCE, "g");
   let match;
 
   // Determine how many slots follow each slot so trailing expression slots are greedy
@@ -343,14 +388,21 @@ export function compile(source, ir) {
 
   const pad = () => "  ".repeat(blockStack.length);
 
-  for (let i = 0; i < lines.length; i++) {
-    const srcLine = i + 1;
-    const rawLine = lines[i];
+  const compileLine = (rawLine, srcLine, macroDepth = 0, stackFloor = 0, isMacroLine = false) => {
     const trimmed = rawLine.trim();
 
     // Skip blank lines and comments
-    if (!trimmed) continue;
-    if (commentPrefix && trimmed.startsWith(commentPrefix)) continue;
+    if (!trimmed) return null;
+    if (commentPrefix && trimmed.startsWith(commentPrefix)) return null;
+
+    if (macroDepth > MAX_MACRO_DEPTH) {
+      return fail(
+        srcLine,
+        `Macro expansion exceeded the maximum depth of ${MAX_MACRO_DEPTH} on line ${srcLine} (possible self-referential macro).`,
+        trimmed,
+        "Check your MACRO rule templates to make sure a macro doesn't expand back to itself."
+      );
+    }
 
     const indent = getIndentWidth(rawLine);
 
@@ -366,7 +418,7 @@ export function compile(source, ir) {
       }
       blockStack.pop();
       emit(`${pad()}}`, srcLine);
-      continue;
+      return null;
     }
 
     // Match line against ordered IR rules
@@ -396,13 +448,13 @@ export function compile(source, ir) {
     // Handle indentation-based block closing BEFORE emitting the new line
     if (blockStyle === "indent") {
       if (rule.action === "ELSE") {
-        // Close any inner blocks strictly deeper than this ELSE
-        while (blockStack.length > 0 && blockStack[blockStack.length - 1].indent > indent) {
+        // Close any inner blocks strictly deeper than this ELSE (respecting macro stackFloor)
+        while (blockStack.length > stackFloor && blockStack[blockStack.length - 1].indent > indent) {
           blockStack.pop();
           emit(`${pad()}}`, srcLine);
         }
         // Keep ELSE at the same depth as its matching IF
-        if (blockStack.length === 0 || (blockStack[blockStack.length - 1].kind !== "IF")) {
+        if (blockStack.length === 0 || blockStack[blockStack.length - 1].kind !== "IF") {
           return fail(
             srcLine,
             `I saw "${trimmed}" on line ${srcLine}, but there is no matching IF block right above it.`,
@@ -413,13 +465,16 @@ export function compile(source, ir) {
         const ifFrame = blockStack.pop();
         emit(`${pad()}} else {`, srcLine);
         blockStack.push({ kind: "ELSE", indent: ifFrame.indent });
-        continue;
+        return null;
       }
 
-      // For normal statements, close any block whose opening indent >= current indent
-      while (blockStack.length > 0 && indent <= blockStack[blockStack.length - 1].indent) {
-        blockStack.pop();
-        emit(`${pad()}}`, srcLine);
+      // For normal statements, close any block whose opening indent >= current indent.
+      // Single-line macro expansion inherits the caller's block context without closing it.
+      if (!isMacroLine || blockStack.length > stackFloor) {
+        while (blockStack.length > stackFloor && indent <= blockStack[blockStack.length - 1].indent) {
+          blockStack.pop();
+          emit(`${pad()}}`, srcLine);
+        }
       }
     } else if (rule.action === "ELSE") {
       // end_keyword mode: keep ELSE at the EXACT same block depth as IF
@@ -435,7 +490,7 @@ export function compile(source, ir) {
       // Replace the IF frame in-place (depth stays unchanged!)
       blockStack[blockStack.length - 1] = { kind: "ELSE" };
       emit(`${"  ".repeat(blockStack.length - 1)}} else {`, srcLine);
-      continue;
+      return null;
     }
 
     const expr = (val) => transformExpression(val ?? "", opReplacements, idMapper);
@@ -443,14 +498,14 @@ export function compile(source, ir) {
     switch (rule.action) {
       case "PRINT": {
         emit(`${pad()}__line = ${srcLine};`, srcLine);
-        emit(`${pad()}__print(${expr(slots.expr)});`, srcLine);
+        emit(`${pad()}__print(${expr(getSlot(slots, "expr", "value", "message"))});`, srcLine);
         break;
       }
 
       case "SET_VAR": {
         const rawName = slots.name;
         const jsName = idMapper.getOrCreate(rawName);
-        const rhs = expr(slots.expr);
+        const rhs = expr(getSlot(slots, "expr", "value"));
         emit(`${pad()}__line = ${srcLine};`, srcLine);
         if (!declaredVars.has(jsName)) {
           declaredVars.add(jsName);
@@ -463,14 +518,14 @@ export function compile(source, ir) {
 
       case "IF": {
         emit(`${pad()}__line = ${srcLine};`, srcLine);
-        emit(`${pad()}if (${expr(slots.cond)}) {`, srcLine);
+        emit(`${pad()}if (${expr(getSlot(slots, "cond", "condition"))}) {`, srcLine);
         blockStack.push(blockStyle === "indent" ? { kind: "IF", indent } : { kind: "IF" });
         break;
       }
 
       case "REPEAT_N": {
         const iterVar = `__r${repeatCounter++}`;
-        const countExpr = expr(slots.count);
+        const countExpr = expr(getSlot(slots, "count", "times"));
         emit(`${pad()}__line = ${srcLine};`, srcLine);
         emit(`${pad()}for (let ${iterVar} = 0; ${iterVar} < (${countExpr}); ${iterVar}++) {`, srcLine);
         blockStack.push(blockStyle === "indent" ? { kind: "REPEAT_N", indent } : { kind: "REPEAT_N" });
@@ -479,7 +534,7 @@ export function compile(source, ir) {
       }
 
       case "WHILE": {
-        const condExpr = expr(slots.cond);
+        const condExpr = expr(getSlot(slots, "cond", "condition"));
         emit(`${pad()}__line = ${srcLine};`, srcLine);
         emit(`${pad()}while (${condExpr}) {`, srcLine);
         blockStack.push(blockStyle === "indent" ? { kind: "WHILE", indent } : { kind: "WHILE" });
@@ -496,7 +551,7 @@ export function compile(source, ir) {
       case "DRAW_CIRCLE": {
         emit(`${pad()}__line = ${srcLine};`, srcLine);
         emit(
-          `${pad()}__canvas.circle(${expr(slots.x)}, ${expr(slots.y)}, ${expr(slots.r)}, ${expr(slots.color)});`,
+          `${pad()}__canvas.circle(${expr(slots.x)}, ${expr(slots.y)}, ${expr(getSlot(slots, "r", "size"))}, ${expr(slots.color)});`,
           srcLine
         );
         break;
@@ -521,7 +576,37 @@ export function compile(source, ir) {
       }
 
       case "MACRO": {
-        let expanded = rule.template || "";
+        const rawTemplate = String(rule.template ?? "");
+        const isSourceMacro =
+          rule.expandMode === "source" ||
+          (rule.expandMode !== "js" && !looksLikeJsMacroTemplate(rawTemplate));
+
+        if (isSourceMacro) {
+          if (macroDepth >= MAX_MACRO_DEPTH) {
+            return fail(
+              srcLine,
+              `Macro expansion exceeded the maximum depth of ${MAX_MACRO_DEPTH} on line ${srcLine} (possible self-referential macro).`,
+              trimmed,
+              "Check your MACRO rule templates to make sure a macro doesn't expand back to itself."
+            );
+          }
+
+          let expandedSource = rawTemplate;
+          for (const [k, v] of Object.entries(slots)) {
+            expandedSource = expandedSource.replaceAll(`{${k}}`, v);
+          }
+
+          const expandedLines = expandedSource.replace(/\r\n/g, "\n").split("\n");
+          const macroStackFloor = blockStack.length;
+          for (const expandedLine of expandedLines) {
+            const err = compileLine(expandedLine, srcLine, macroDepth + 1, macroStackFloor, true);
+            if (err) return err;
+          }
+          break;
+        }
+
+        // Raw JS template fallback for programmatic JS macros
+        let expanded = rawTemplate;
         for (const [k, v] of Object.entries(slots)) {
           expanded = expanded.replaceAll(`{${k}}`, expr(v));
         }
@@ -533,6 +618,13 @@ export function compile(source, ir) {
       default:
         return fail(srcLine, `Unsupported action "${rule.action}" on line ${srcLine}.`, trimmed);
     }
+
+    return null;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const err = compileLine(lines[i], i + 1, 0, 0, false);
+    if (err) return err;
   }
 
   // Handle unclosed blocks at EOF
