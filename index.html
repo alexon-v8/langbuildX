@@ -196,6 +196,20 @@
     </div>
   </dialog>
 
+  <!-- Phase 4: Reset Demo Confirmation Dialog -->
+  <dialog id="reset-confirm-dialog" class="confirm-dialog" closedby="any" aria-labelledby="reset-confirm-title">
+    <div class="confirm-dialog-inner">
+      <h2 id="reset-confirm-title" class="confirm-dialog-title">Reset demo to defaults?</h2>
+      <p class="confirm-dialog-desc">
+        This clears your saved language rules and editor code in this browser and reloads the default <strong>English-Like</strong> preset.
+      </p>
+      <div class="confirm-dialog-actions">
+        <button type="button" id="reset-cancel-btn" class="secondary-btn" autofocus>Cancel</button>
+        <button type="button" id="reset-confirm-btn" class="danger-btn">Reset to Defaults</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Hidden file input for .langpack.json import -->
   <input type="file" id="import-langpack-input" accept=".json,.langpack.json" hidden>
 
@@ -291,6 +305,11 @@
             <span class="dropdown-item-title">Download Runnable App (.html)</span>
             <span class="dropdown-item-desc">Single offline HTML file with your program</span>
           </button>
+          <div class="dropdown-divider" role="separator"></div>
+          <button type="button" role="menuitem" id="reset-demo-btn" class="dropdown-item dropdown-item-danger">
+            <span class="dropdown-item-title">Reset Demo</span>
+            <span class="dropdown-item-desc">Clear saved work and restore English-Like</span>
+          </button>
         </div>
       </div>
 
@@ -307,15 +326,20 @@
         <span>Engine</span>
       </button>
 
-      <!-- Placeholder slot wired in Phase 4 -->
-      <div class="future-slots" aria-label="Upcoming tools">
-        <button type="button" class="ghost-btn" disabled title="AI Architect — coming in Phase 4">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-            <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
-          </svg>
-          <span>AI Architect</span>
-        </button>
-      </div>
+      <!-- Active Phase 4 AI Architect toggle button -->
+      <button
+        type="button"
+        id="ai-architect-btn"
+        class="ai-architect-topbar-btn"
+        aria-expanded="false"
+        aria-controls="ai-architect-panel"
+        title="Toggle AI Architect (Ctrl+Shift+A)"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
+        </svg>
+        <span>AI Architect</span>
+      </button>
     </div>
   </header>
 
@@ -483,6 +507,109 @@
           <button type="button" role="tab" class="seg-btn" id="view-output" data-result-mode="output" aria-selected="false">Output</button>
           <button type="button" role="tab" class="seg-btn" id="view-canvas" data-result-mode="canvas" aria-selected="false">Canvas</button>
           <button type="button" role="tab" class="seg-btn" id="view-both" data-result-mode="both" aria-selected="true">Both</button>
+        </div>
+      </div>
+
+      <!-- Phase 4: Collapsible AI Architect Panel -->
+      <aside id="ai-architect-panel" class="ai-panel" data-open="false" aria-label="AI Architect" inert>
+        <div class="ai-panel-clip">
+          <div class="ai-panel-inner">
+            <div class="ai-panel-header">
+              <div class="ai-panel-title-group">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ai-sparkle-icon">
+                  <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
+                </svg>
+                <span class="ai-panel-title">AI Architect</span>
+                <kbd id="ai-shortcut-hint" class="ai-kbd-hint">Ctrl+Shift+A</kbd>
+              </div>
+              <button type="button" id="ai-panel-close-btn" class="icon-btn icon-btn-sm" aria-label="Close AI Architect panel" title="Close AI Architect (Esc)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <path d="M18 6L6 18M6 6l12 12"/>
+                </svg>
+              </button>
+            </div>
+
+            <!-- Empty State (no baseUrl or modelId configured) -->
+            <div id="ai-empty-state" class="ai-empty-state">
+              <p class="ai-empty-title">Connect an AI engine to design rules</p>
+              <p class="ai-empty-desc">
+                AI Architect works with any OpenAI-compatible server (Ollama, LM Studio, llama.cpp, or cloud APIs) to draft, validate, and test new syntax rules. No fake replies — offline mode stays 100% private.
+              </p>
+              <button type="button" id="ai-connect-engine-btn" class="engine-btn-primary">
+                Connect an AI Engine
+              </button>
+            </div>
+
+            <!-- Connected State -->
+            <div id="ai-connected-state" class="ai-connected-state" hidden>
+              <div id="ai-starter-chips" class="ai-starter-chips" aria-label="Starter prompts">
+                <!-- Populated by app.js from STARTER_PROMPTS -->
+              </div>
+
+              <div class="ai-form">
+                <textarea
+                  id="ai-prompt-input"
+                  class="ai-prompt-input"
+                  rows="2"
+                  placeholder="Describe a rule or language style you want to invent…"
+                  aria-label="Describe changes for AI Architect"
+                ></textarea>
+                <div class="ai-form-actions">
+                  <button type="button" id="ai-submit-btn" class="engine-btn-primary">Ask Architect</button>
+                  <button type="button" id="ai-cancel-btn" class="secondary-btn" hidden>Cancel</button>
+                </div>
+              </div>
+
+              <!-- Agent Step Tracker -->
+              <div id="ai-step-tracker" class="ai-step-tracker" role="status" aria-live="polite" hidden>
+                <div class="ai-steps-row">
+                  <span class="ai-step-pill" data-step="drafting">1. Drafting rules</span>
+                  <span class="ai-step-pill" data-step="validating">2. Checking grammar</span>
+                  <span class="ai-step-pill" data-step="testing">3. Running tests</span>
+                  <span class="ai-step-pill" data-step="ready">4. Ready</span>
+                </div>
+                <span id="ai-retry-pill" class="ai-retry-pill" hidden>Fixing issue (1/3)</span>
+              </div>
+
+              <!-- Safe Apply Preview Card -->
+              <div id="ai-preview-card" class="ai-preview-card" hidden>
+                <div class="ai-preview-head">
+                  <span class="ai-preview-title">Proposed Changes</span>
+                  <span id="ai-preview-tests-badge" class="ai-tests-badge" data-ok="true">Tests: 0/0 passed</span>
+                </div>
+                <p id="ai-preview-explanation" class="ai-preview-explanation"></p>
+                <div id="ai-preview-diff" class="ai-preview-diff"></div>
+                <div class="ai-preview-actions">
+                  <button type="button" id="ai-apply-btn" class="ai-apply-btn">Apply to Language</button>
+                  <button type="button" id="ai-discard-btn" class="secondary-btn">Discard</button>
+                </div>
+              </div>
+
+              <!-- Failure / Error Card -->
+              <div id="ai-error-card" class="ai-error-card" role="alert" hidden>
+                <div class="ai-error-head">
+                  <span class="ai-error-title">Couldn't finish that change</span>
+                </div>
+                <p id="ai-error-message" class="ai-error-message"></p>
+                <div class="ai-error-actions">
+                  <button type="button" id="ai-retry-btn" class="secondary-btn">Try Again</button>
+                </div>
+                <details id="ai-error-details-wrap" class="ai-error-details-wrap" hidden>
+                  <summary>Technical details</summary>
+                  <pre id="ai-error-details" class="ai-error-details"></pre>
+                </details>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Phase 4: Undo Last AI Change Bar -->
+      <div id="ai-undo-bar" class="ai-undo-bar" role="status" aria-live="polite" hidden>
+        <span class="ai-undo-text">AI changes applied</span>
+        <div class="ai-undo-actions">
+          <button type="button" id="ai-undo-btn" class="ai-undo-btn">Undo Last AI Change</button>
+          <button type="button" id="ai-undo-dismiss-btn" class="ai-undo-dismiss" aria-label="Dismiss undo bar" title="Dismiss">×</button>
         </div>
       </div>
 

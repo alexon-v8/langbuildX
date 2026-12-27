@@ -11,6 +11,7 @@ import { PRESETS, BLANK_IR, VALID_OPERATORS, cloneIR, validateIR } from "./ir-sc
 import { compile, extractRuleSlots } from "./compiler.js";
 import { runInSandbox, renderCanvasCommands } from "./sandbox.js";
 import {
+  STORAGE_KEY,
   loadWorkspaceState,
   saveWorkspaceStateNow,
   createDebouncedSaver,
@@ -27,6 +28,12 @@ import {
   pingChat,
   buildLocalWeightCommands,
 } from "./ai-connector.js";
+import {
+  STARTER_PROMPTS,
+  MAX_REPAIR_RETRIES,
+  createUndoSnapshot,
+  runArchitectAgent,
+} from "./ai-agent.js";
 
 const STORAGE_HIDE_WELCOME = "langbuildx_hide_welcome";
 
@@ -130,6 +137,14 @@ const state = {
     apiKey: "",
     rememberKey: false,
   },
+  ai: {
+    open: false,
+    running: false,
+    abortController: null,
+    pendingProposal: null,
+    undoSnapshot: null,
+    lastPrompt: "",
+  },
 };
 
 // Keep references to rendered rule card elements for live in-place updates
@@ -159,7 +174,12 @@ const dom = {
   exportLangpackBtn: document.getElementById("export-langpack-btn"),
   importLangpackBtn: document.getElementById("import-langpack-btn"),
   exportHtmlBtn: document.getElementById("export-html-btn"),
+  resetDemoBtn: document.getElementById("reset-demo-btn"),
   importLangpackInput: document.getElementById("import-langpack-input"),
+
+  resetConfirmDialog: document.getElementById("reset-confirm-dialog"),
+  resetCancelBtn: document.getElementById("reset-cancel-btn"),
+  resetConfirmBtn: document.getElementById("reset-confirm-btn"),
 
   workspace: document.getElementById("workspace"),
   dropZoneOverlay: document.getElementById("drop-zone-overlay"),
@@ -225,6 +245,35 @@ const dom = {
   engineHfInput: document.getElementById("engine-hf-input"),
   engineLocalCommands: document.getElementById("engine-local-commands"),
   engineConnect8080Btn: document.getElementById("engine-connect-8080-btn"),
+
+  aiArchitectBtn: document.getElementById("ai-architect-btn"),
+  aiPanel: document.getElementById("ai-architect-panel"),
+  aiShortcutHint: document.getElementById("ai-shortcut-hint"),
+  aiPanelCloseBtn: document.getElementById("ai-panel-close-btn"),
+  aiEmptyState: document.getElementById("ai-empty-state"),
+  aiConnectEngineBtn: document.getElementById("ai-connect-engine-btn"),
+  aiConnectedState: document.getElementById("ai-connected-state"),
+  aiStarterChips: document.getElementById("ai-starter-chips"),
+  aiPromptInput: document.getElementById("ai-prompt-input"),
+  aiSubmitBtn: document.getElementById("ai-submit-btn"),
+  aiCancelBtn: document.getElementById("ai-cancel-btn"),
+  aiStepTracker: document.getElementById("ai-step-tracker"),
+  aiStepPills: Array.from(document.querySelectorAll(".ai-step-pill")),
+  aiRetryPill: document.getElementById("ai-retry-pill"),
+  aiPreviewCard: document.getElementById("ai-preview-card"),
+  aiPreviewTestsBadge: document.getElementById("ai-preview-tests-badge"),
+  aiPreviewExplanation: document.getElementById("ai-preview-explanation"),
+  aiPreviewDiff: document.getElementById("ai-preview-diff"),
+  aiApplyBtn: document.getElementById("ai-apply-btn"),
+  aiDiscardBtn: document.getElementById("ai-discard-btn"),
+  aiErrorCard: document.getElementById("ai-error-card"),
+  aiErrorMessage: document.getElementById("ai-error-message"),
+  aiRetryBtn: document.getElementById("ai-retry-btn"),
+  aiErrorDetailsWrap: document.getElementById("ai-error-details-wrap"),
+  aiErrorDetails: document.getElementById("ai-error-details"),
+  aiUndoBar: document.getElementById("ai-undo-bar"),
+  aiUndoBtn: document.getElementById("ai-undo-btn"),
+  aiUndoDismissBtn: document.getElementById("ai-undo-dismiss-btn"),
 };
 
 // Safe helper for text-only element creation
@@ -1142,6 +1191,15 @@ function setupSaveExportDropdown() {
     });
     setStatus("Downloaded runnable app", "ok");
   });
+
+  if (dom.resetDemoBtn && dom.resetConfirmDialog) {
+    dom.resetDemoBtn.addEventListener("click", () => {
+      setOpen(false);
+      if (!dom.resetConfirmDialog.open) {
+        dom.resetConfirmDialog.showModal();
+      }
+    });
+  }
 }
 
 function setupDragAndDropImport() {
@@ -1584,6 +1642,7 @@ function persistEngineConfig() {
     apiKey: state.engine.apiKey,
     rememberKey: state.engine.rememberKey,
   });
+  syncAiConnectionState();
 }
 
 function copyTextWithFeedback(text, buttonEl) {
@@ -2009,21 +2068,452 @@ function setupEngineDrawer() {
   });
 }
 
+// ==================== Phase 4: AI Architect Panel, Undo Bar & Reset Demo ====================
+function isAiEngineConfigured() {
+  return Boolean(
+    state.engine.baseUrl &&
+    state.engine.baseUrl.trim() &&
+    state.engine.modelId &&
+    state.engine.modelId.trim()
+  );
+}
+
+function syncAiConnectionState() {
+  if (!dom.aiEmptyState || !dom.aiConnectedState) return;
+  const connected = isAiEngineConfigured();
+  dom.aiEmptyState.hidden = connected;
+  dom.aiConnectedState.hidden = !connected;
+}
+
+function switchMobilePane(target) {
+  dom.workspace.dataset.activePane = target;
+  for (const t of dom.mobileTabs) {
+    t.setAttribute("aria-selected", String(t.dataset.pane === target));
+  }
+}
+
+function setAiPanelOpen(open) {
+  if (!dom.aiPanel || !dom.aiArchitectBtn) return;
+  state.ai.open = Boolean(open);
+  dom.aiPanel.dataset.open = String(state.ai.open);
+  dom.aiPanel.inert = !state.ai.open;
+  dom.aiArchitectBtn.setAttribute("aria-expanded", String(state.ai.open));
+
+  if (state.ai.open) {
+    syncAiConnectionState();
+    if (window.matchMedia && window.matchMedia("(max-width: 960px)").matches) {
+      switchMobilePane("output");
+    }
+    if (isAiEngineConfigured() && dom.aiPromptInput && !dom.aiPromptInput.disabled) {
+      requestAnimationFrame(() => dom.aiPromptInput.focus());
+    }
+  }
+}
+
+function toggleAiPanel() {
+  setAiPanelOpen(!state.ai.open);
+}
+
+function setAiRunningUI(running) {
+  state.ai.running = Boolean(running);
+  if (dom.aiSubmitBtn) dom.aiSubmitBtn.disabled = state.ai.running;
+  if (dom.aiPromptInput) dom.aiPromptInput.disabled = state.ai.running;
+  if (dom.aiCancelBtn) dom.aiCancelBtn.hidden = !state.ai.running;
+}
+
+function resetAiStepTracker() {
+  if (!dom.aiStepTracker) return;
+  dom.aiStepTracker.hidden = true;
+  for (const pill of dom.aiStepPills) {
+    delete pill.dataset.state;
+  }
+  if (dom.aiRetryPill) {
+    dom.aiRetryPill.hidden = true;
+    dom.aiRetryPill.textContent = `Fixing issue (1/${MAX_REPAIR_RETRIES})`;
+  }
+}
+
+function updateAiStepTracker(step) {
+  if (!dom.aiStepTracker || !step) return;
+  dom.aiStepTracker.hidden = false;
+
+  const order = ["drafting", "validating", "testing", "ready"];
+  const { stage, attempt = 1, maxRetries = MAX_REPAIR_RETRIES } = step;
+
+  let activeIdx = order.indexOf(stage);
+  if (stage === "repairing") {
+    activeIdx = 0; // Highlight drafting while repairing
+    if (dom.aiRetryPill) {
+      const retryNo = Math.max(1, Math.min(maxRetries, attempt - 1));
+      dom.aiRetryPill.hidden = false;
+      dom.aiRetryPill.textContent = `Fixing issue (${retryNo}/${maxRetries})`;
+    }
+  } else if (stage === "ready") {
+    activeIdx = order.length; // Mark all 4 steps done
+    if (dom.aiRetryPill) dom.aiRetryPill.hidden = true;
+  } else if (stage === "failed") {
+    activeIdx = -1;
+  }
+
+  dom.aiStepPills.forEach((pill) => {
+    const idx = order.indexOf(pill.dataset.step);
+    if (stage === "ready") {
+      pill.dataset.state = "done";
+    } else if (activeIdx >= 0 && idx < activeIdx) {
+      pill.dataset.state = "done";
+    } else if (activeIdx >= 0 && idx === activeIdx) {
+      pill.dataset.state = "active";
+    } else {
+      delete pill.dataset.state;
+    }
+  });
+}
+
+function hideAiPreview() {
+  state.ai.pendingProposal = null;
+  if (dom.aiPreviewCard) dom.aiPreviewCard.hidden = true;
+}
+
+function hideAiError() {
+  if (dom.aiErrorCard) dom.aiErrorCard.hidden = true;
+  if (dom.aiErrorDetailsWrap) {
+    dom.aiErrorDetailsWrap.open = false;
+    dom.aiErrorDetailsWrap.hidden = true;
+  }
+  if (dom.aiErrorDetails) dom.aiErrorDetails.textContent = "";
+}
+
+function showAiError(message, details = "") {
+  hideAiPreview();
+  if (!dom.aiErrorCard) return;
+  dom.aiErrorMessage.textContent = message || "Something went wrong while updating the language.";
+  const cleanDetails = String(details || "").trim();
+  if (cleanDetails && dom.aiErrorDetailsWrap && dom.aiErrorDetails) {
+    dom.aiErrorDetails.textContent = cleanDetails;
+    dom.aiErrorDetailsWrap.hidden = false;
+    dom.aiErrorDetailsWrap.open = false;
+  } else if (dom.aiErrorDetailsWrap) {
+    dom.aiErrorDetailsWrap.hidden = true;
+  }
+  dom.aiErrorCard.hidden = false;
+}
+
+function appendDiffRow(container, kind, badgeText, text) {
+  const row = el("div", "ai-diff-row");
+  const badge = el("span", "ai-diff-badge", badgeText);
+  badge.dataset.kind = kind;
+  const label = el("span", "ai-diff-text", text);
+  row.append(badge, label);
+  container.appendChild(row);
+}
+
+function showAiPreview(result) {
+  hideAiError();
+  state.ai.pendingProposal = result;
+  if (!dom.aiPreviewCard) return;
+
+  dom.aiPreviewExplanation.textContent = result.explanation || "Language rules updated.";
+
+  const passed = result.testResults?.passed ?? 0;
+  const total = result.testResults?.total ?? 0;
+  dom.aiPreviewTestsBadge.textContent = `Tests: ${passed}/${total} passed`;
+  dom.aiPreviewTestsBadge.dataset.ok = String(passed === total);
+
+  dom.aiPreviewDiff.innerHTML = "";
+  const diff = result.diff || { added: [], updated: [], removed: [], metaChanged: [] };
+  let count = 0;
+
+  for (const item of diff.added || []) {
+    appendDiffRow(dom.aiPreviewDiff, "added", "+ Added", `${item.action}: ${item.pattern}`);
+    count += 1;
+  }
+  for (const item of diff.updated || []) {
+    const text = item.prevPattern && item.prevPattern !== item.pattern
+      ? `${item.action}: ${item.prevPattern} → ${item.pattern}`
+      : `${item.action}: ${item.pattern}`;
+    appendDiffRow(dom.aiPreviewDiff, "updated", "~ Updated", text);
+    count += 1;
+  }
+  for (const item of diff.removed || []) {
+    appendDiffRow(dom.aiPreviewDiff, "removed", "- Removed", `${item.action}: ${item.pattern}`);
+    count += 1;
+  }
+  for (const entry of diff.metaChanged || []) {
+    appendDiffRow(dom.aiPreviewDiff, "meta", "Meta", entry);
+    count += 1;
+  }
+
+  if (count === 0) {
+    appendDiffRow(dom.aiPreviewDiff, "meta", "Info", "Sample program or metadata updated (no rule pattern changes).");
+  }
+
+  dom.aiPreviewCard.hidden = false;
+}
+
+function applyAiProposal() {
+  const proposal = state.ai.pendingProposal;
+  if (!proposal || !proposal.updatedIR) return;
+
+  // Save deep-cloned snapshot before mutating state
+  state.ai.undoSnapshot = createUndoSnapshot(state.activeIR, dom.editor.value, state.presetId);
+
+  state.activeIR = cloneIR(proposal.updatedIR);
+  state.errorLine = null;
+  state.macroFormOpen = false;
+
+  if (dom.langNameInput) {
+    dom.langNameInput.value = state.activeIR.meta?.name || "Custom Language";
+  }
+  if (typeof proposal.sampleProgram === "string") {
+    dom.editor.value = proposal.sampleProgram;
+  }
+
+  renderRulesPanel();
+  updateEditorChrome();
+  resetTestsPanel();
+  hideAiPreview();
+  hideAiError();
+  runCurrentProgram();
+  scheduleSave();
+
+  if (dom.aiUndoBar) {
+    dom.aiUndoBar.hidden = false;
+  }
+  setStatus("AI changes applied", "ok");
+}
+
+function undoLastAiChange() {
+  const snap = state.ai.undoSnapshot;
+  if (!snap || !snap.ir) return;
+
+  state.activeIR = cloneIR(snap.ir);
+  state.presetId = snap.presetId && (PRESETS[snap.presetId] || snap.presetId === "scratch")
+    ? snap.presetId
+    : "scratch";
+  state.errorLine = null;
+  state.macroFormOpen = false;
+
+  dom.presetSelect.value = state.presetId;
+  dom.langNameInput.value = state.activeIR.meta?.name || "Untitled Language";
+  dom.editor.value = snap.code ?? "";
+
+  renderRulesPanel();
+  updateEditorChrome();
+  resetTestsPanel();
+  runCurrentProgram();
+  scheduleSave();
+
+  state.ai.undoSnapshot = null;
+  if (dom.aiUndoBar) dom.aiUndoBar.hidden = true;
+  setStatus("Undid AI change", "ready");
+}
+
+async function submitAiPrompt(explicitPrompt) {
+  if (state.ai.running) return;
+  const promptText = String(explicitPrompt ?? dom.aiPromptInput?.value ?? "").trim();
+  if (!promptText) {
+    dom.aiPromptInput?.focus();
+    return;
+  }
+
+  if (!isAiEngineConfigured()) {
+    syncAiConnectionState();
+    return;
+  }
+
+  state.ai.lastPrompt = promptText;
+  hideAiPreview();
+  hideAiError();
+  resetAiStepTracker();
+
+  const controller = new AbortController();
+  state.ai.abortController = controller;
+  setAiRunningUI(true);
+  setStatus("AI drafting…", "ready");
+
+  try {
+    const result = await runArchitectAgent({
+      prompt: promptText,
+      currentIR: state.activeIR,
+      engineConfig: {
+        baseUrl: state.engine.baseUrl,
+        apiKey: state.engine.apiKey,
+        modelId: state.engine.modelId,
+      },
+      signal: controller.signal,
+      onStep: updateAiStepTracker,
+    });
+
+    if (controller.signal.aborted || result.aborted) {
+      resetAiStepTracker();
+      setStatus("AI cancelled", "ready");
+      return;
+    }
+
+    if (result.ok) {
+      showAiPreview(result);
+      setStatus("AI proposal ready", "ok");
+    } else {
+      showAiError(result.error, result.lastDetails);
+      setStatus("AI needs another try", "warn");
+    }
+  } catch (err) {
+    if (controller.signal.aborted || (err && err.name === "AbortError")) {
+      resetAiStepTracker();
+      setStatus("AI cancelled", "ready");
+      return;
+    }
+    showAiError(
+      "Could not complete the request to the AI Engine.",
+      err instanceof Error ? err.message : String(err)
+    );
+    setStatus("AI request failed", "error");
+  } finally {
+    if (state.ai.abortController === controller) {
+      state.ai.abortController = null;
+    }
+    setAiRunningUI(false);
+  }
+}
+
+function setupAiArchitectPanel() {
+  if (!dom.aiPanel || !dom.aiArchitectBtn) return;
+
+  // Render starter prompt chips from STARTER_PROMPTS
+  if (dom.aiStarterChips) {
+    dom.aiStarterChips.innerHTML = "";
+    const frag = document.createDocumentFragment();
+    for (const text of STARTER_PROMPTS) {
+      const chip = el("button", "ai-starter-chip", text);
+      chip.type = "button";
+      chip.addEventListener("click", () => {
+        if (dom.aiPromptInput) {
+          dom.aiPromptInput.value = text;
+          dom.aiPromptInput.focus();
+        }
+      });
+      frag.appendChild(chip);
+    }
+    dom.aiStarterChips.appendChild(frag);
+  }
+
+  dom.aiArchitectBtn.addEventListener("click", toggleAiPanel);
+  dom.aiPanelCloseBtn?.addEventListener("click", () => {
+    setAiPanelOpen(false);
+    dom.aiArchitectBtn.focus();
+  });
+
+  dom.aiConnectEngineBtn?.addEventListener("click", () => {
+    if (dom.engineDrawer && !dom.engineDrawer.open) {
+      dom.engineDrawer.showModal();
+    }
+  });
+
+  dom.aiSubmitBtn?.addEventListener("click", () => submitAiPrompt());
+  dom.aiPromptInput?.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      submitAiPrompt();
+    }
+  });
+
+  dom.aiCancelBtn?.addEventListener("click", () => {
+    if (state.ai.abortController) {
+      state.ai.abortController.abort();
+    }
+  });
+
+  dom.aiApplyBtn?.addEventListener("click", applyAiProposal);
+  dom.aiDiscardBtn?.addEventListener("click", () => {
+    hideAiPreview();
+    resetAiStepTracker();
+    setStatus("Proposal discarded", "ready");
+  });
+
+  dom.aiRetryBtn?.addEventListener("click", () => {
+    submitAiPrompt(state.ai.lastPrompt || dom.aiPromptInput?.value || "");
+  });
+
+  dom.aiUndoBtn?.addEventListener("click", undoLastAiChange);
+  dom.aiUndoDismissBtn?.addEventListener("click", () => {
+    if (dom.aiUndoBar) dom.aiUndoBar.hidden = true;
+    state.ai.undoSnapshot = null;
+  });
+
+  syncAiConnectionState();
+}
+
+function setupResetDemo() {
+  if (!dom.resetConfirmDialog) return;
+
+  dom.resetCancelBtn?.addEventListener("click", () => {
+    dom.resetConfirmDialog.close();
+  });
+
+  dom.resetConfirmBtn?.addEventListener("click", () => {
+    try {
+      debouncedSaver.cancel?.();
+    } catch {
+      // Ignore if debouncer has no cancel method
+    }
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+
+    state.ai.undoSnapshot = null;
+    hideAiPreview();
+    hideAiError();
+    resetAiStepTracker();
+    if (dom.aiUndoBar) dom.aiUndoBar.hidden = true;
+
+    dom.resetConfirmDialog.close();
+    loadPreset("english-like", { autoRun: true, save: false });
+    setStatus("Reset to defaults", "ready");
+  });
+
+  // Fallback for browsers without <dialog closedby="any">
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    const isOutside = (e, dialog) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dom.resetConfirmDialog.addEventListener("pointerdown", (e) => {
+      pressedOutside = isOutside(e, dom.resetConfirmDialog);
+    });
+    dom.resetConfirmDialog.addEventListener("pointerup", (e) => {
+      if (pressedOutside && isOutside(e, dom.resetConfirmDialog)) {
+        dom.resetConfirmDialog.close();
+      }
+    });
+  }
+
+  dom.resetConfirmDialog.addEventListener("close", () => {
+    dom.resetConfirmDialog.returnValue = "";
+  });
+}
+
 // ==================== Boot ====================
 function init() {
   if (/Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "")) {
     dom.runShortcutHint.textContent = "Cmd+Enter";
+    if (dom.aiShortcutHint) dom.aiShortcutHint.textContent = "Cmd+Shift+A";
+    if (dom.aiArchitectBtn) dom.aiArchitectBtn.title = "Toggle AI Architect (Cmd+Shift+A)";
   }
 
   populatePresetSelect();
   setupWelcomeDialog();
   setupEngineDrawer();
+  setupResetDemo();
   setupQuickStyleBar();
   setupSaveExportDropdown();
   setupDragAndDropImport();
   setupEditor();
   setupResizeGutters();
   setupMobileTabs();
+  setupAiArchitectPanel();
 
   // Top bar bindings
   dom.presetSelect.addEventListener("change", () => {
@@ -2061,11 +2551,28 @@ function init() {
   }
   dom.runTestsBtn.addEventListener("click", runAllTests);
 
-  // Global shortcut when focus isn't inside textarea
+  // Global keyboard shortcuts
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && document.activeElement !== dom.editor) {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && document.activeElement !== dom.editor && document.activeElement !== dom.aiPromptInput) {
       e.preventDefault();
       runCurrentProgram();
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      toggleAiPanel();
+      return;
+    }
+
+    if (e.key === "Escape") {
+      const anyDialogOpen = Boolean(document.querySelector("dialog[open]"));
+      const dropdownOpen = Boolean(dom.saveExportDropdown && !dom.saveExportDropdown.hidden);
+      if (!anyDialogOpen && !dropdownOpen && state.ai.open) {
+        e.preventDefault();
+        setAiPanelOpen(false);
+        dom.aiArchitectBtn?.focus();
+      }
     }
   });
 
