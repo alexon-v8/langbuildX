@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>langbuildX — Invent Your Own Coding Language</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='8' fill='%231d222d' stroke='%236ea8fe' stroke-width='1.5'/%3E%3Cpath d='M9.5 10L6 14L9.5 18' stroke='%236ea8fe' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3Cpath d='M18.5 10L22 14L18.5 18' stroke='%234ade80' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3Cpath d='M15.5 8.5L12.5 19.5' stroke='%23edf2f7' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- First-Visit Welcome Overlay (Native modal dialog) -->
+  <dialog id="welcome-dialog" class="welcome-dialog" closedby="any" aria-labelledby="welcome-title">
+    <div class="welcome-inner">
+      <div class="welcome-header">
+        <div class="brand-mark brand-mark-lg" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+            <rect width="28" height="28" rx="8" fill="#1d222d" stroke="rgba(110,168,254,0.45)" stroke-width="1.25"/>
+            <path d="M9.5 10L6 14L9.5 18" stroke="#6ea8fe" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M18.5 10L22 14L18.5 18" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M15.5 8.5L12.5 19.5" stroke="#edf2f7" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <span>langbuild<strong>X</strong></span>
+        </div>
+        <button type="button" id="welcome-close-btn" class="icon-btn" aria-label="Close welcome dialog">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <h1 id="welcome-title" class="welcome-title">Invent your own coding language in seconds.</h1>
+      <p class="welcome-subtitle">Pick a starter language below to see it run live — or start from scratch and design your own words, scripts, and symbols.</p>
+
+      <div id="welcome-cards" class="welcome-cards">
+        <!-- Populated by app.js from PRESETS -->
+      </div>
+
+      <div class="welcome-footer">
+        <button type="button" id="start-scratch-btn" class="link-btn">+ Start from scratch</button>
+        <label class="checkbox-label">
+          <input type="checkbox" id="dont-show-again">
+          <span>Don't show this again</span>
+        </label>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Top Bar (56px) -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" id="brand-home-btn" class="brand-btn" title="Open Welcome Guide">
+        <span class="brand-mark">
+          <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+            <rect width="28" height="28" rx="8" fill="#1d222d" stroke="rgba(110,168,254,0.45)" stroke-width="1.25"/>
+            <path d="M9.5 10L6 14L9.5 18" stroke="#6ea8fe" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M18.5 10L22 14L18.5 18" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M15.5 8.5L12.5 19.5" stroke="#edf2f7" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <span>langbuild<strong>X</strong></span>
+        </span>
+      </button>
+
+      <input
+        type="text"
+        id="lang-name-input"
+        class="lang-name-pill"
+        aria-label="Language name"
+        value="English-Like"
+        spellcheck="false"
+      >
+
+      <select id="preset-select" class="preset-select" aria-label="Choose starter preset">
+        <!-- Populated by app.js -->
+      </select>
+    </div>
+
+    <div class="topbar-center">
+      <button type="button" id="run-btn" class="run-btn" title="Run program (Ctrl+Enter or Cmd+Enter)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M8 5.14v14l11-7-11-7z"/>
+        </svg>
+        <span>Run</span>
+        <kbd class="kbd-hint" id="run-shortcut-hint">Ctrl+Enter</kbd>
+      </button>
+
+      <button type="button" id="clear-output-btn" class="icon-btn" title="Clear output and canvas" aria-label="Clear output and canvas">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 6h18"/>
+          <path d="M8 6V4h8v2"/>
+          <path d="M19 6l-1 14H6L5 6"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="topbar-right">
+      <span id="status-pill" class="status-pill" data-state="ready" role="status" aria-live="polite">Ready</span>
+
+      <!-- Placeholder slots wired in Phases 3-4 -->
+      <div class="future-slots" aria-label="Upcoming tools">
+        <button type="button" class="ghost-btn" disabled title="AI Architect — coming in Phase 3">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
+          </svg>
+          <span>AI Architect</span>
+        </button>
+        <button type="button" class="ghost-btn" disabled title="Save / Export — coming in Phase 3">Save/Export</button>
+        <button type="button" class="ghost-btn" disabled title="Engine — coming in Phase 4">Engine</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Narrow viewport (<960px) pane switcher -->
+  <nav class="mobile-tabs" role="tablist" aria-label="Workspace panes">
+    <button type="button" role="tab" id="mob-tab-rules" data-pane="rules" aria-selected="false">Build</button>
+    <button type="button" role="tab" id="mob-tab-code" data-pane="code" aria-selected="true">Code</button>
+    <button type="button" role="tab" id="mob-tab-output" data-pane="output" aria-selected="false">Output</button>
+  </nav>
+
+  <!-- Main 3-Pane Workspace -->
+  <main id="workspace" class="workspace" data-active-pane="code">
+    <!-- Left Pane (30%): Language Rules -->
+    <section id="pane-rules" class="pane pane-rules" aria-labelledby="rules-heading">
+      <div class="pane-header">
+        <h2 id="rules-heading" class="pane-title">Language Rules</h2>
+        <span id="block-style-badge" class="meta-badge">indent</span>
+      </div>
+      <div id="rules-scroll" class="pane-body rules-body">
+        <p class="helper-text">These active rules power your language compiler. Visual card editing arrives in Phase 2.</p>
+        <div id="rules-meta-card" class="soft-card meta-card"></div>
+        <div class="section-label">Custom Operators</div>
+        <div id="operators-grid" class="operators-grid"></div>
+        <div class="section-label">Statement Rules</div>
+        <div id="rules-list" class="rules-list"></div>
+      </div>
+    </section>
+
+    <div class="resize-gutter" id="gutter-left" role="separator" aria-orientation="vertical" aria-label="Resize Language Rules pane" tabindex="0"></div>
+
+    <!-- Center Pane (40%): Code Editor + Collapsible Bottom Strip -->
+    <section id="pane-code" class="pane pane-code" aria-labelledby="editor-heading">
+      <div class="pane-header">
+        <h2 id="editor-heading" class="pane-title">Try Your Language</h2>
+        <span id="editor-hint" class="header-meta">Tab = 2 spaces</span>
+      </div>
+
+      <div class="editor-shell">
+        <div class="editor-gutter" id="editor-gutter" aria-hidden="true"></div>
+        <div class="editor-stack">
+          <div class="editor-highlight-layer" id="editor-highlight-layer" aria-hidden="true"></div>
+          <textarea
+            id="code-editor"
+            class="code-editor"
+            spellcheck="false"
+            autocapitalize="off"
+            autocomplete="off"
+            autocorrect="off"
+            aria-label="Write a program in your custom language"
+          ></textarea>
+        </div>
+      </div>
+
+      <!-- Collapsible Bottom Strip -->
+      <div id="bottom-strip" class="bottom-strip" data-collapsed="false">
+        <div class="strip-bar">
+          <div class="strip-tabs" role="tablist" aria-label="Inspector tabs">
+            <button type="button" role="tab" id="tab-js" class="strip-tab" aria-selected="true" data-strip-tab="js">Generated JS</button>
+            <button type="button" role="tab" id="tab-json" class="strip-tab" aria-selected="false" data-strip-tab="json">Language JSON</button>
+            <button type="button" role="tab" id="tab-tests" class="strip-tab" aria-selected="false" data-strip-tab="tests">Auto-Tests</button>
+          </div>
+          <button type="button" id="toggle-strip-btn" class="icon-btn icon-btn-sm" aria-label="Collapse inspector strip" aria-expanded="true" title="Toggle bottom inspector">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M6 9l6 6 6-6"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="strip-panels">
+          <div role="tabpanel" id="panel-js" aria-labelledby="tab-js" class="strip-panel">
+            <div class="strip-panel-inner">
+              <pre id="generated-js-view" class="code-preview">// Press Run to inspect generated JavaScript</pre>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-json" aria-labelledby="tab-json" class="strip-panel" hidden>
+            <div class="strip-panel-inner">
+              <pre id="language-json-view" class="code-preview"></pre>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-tests" aria-labelledby="tab-tests" class="strip-panel" hidden>
+            <div class="strip-panel-inner">
+              <div class="tests-toolbar">
+                <span id="tests-summary" class="helper-text">Ready to run preset tests</span>
+                <button type="button" id="run-tests-btn" class="secondary-btn">Run All Tests</button>
+              </div>
+              <div id="tests-results" class="tests-results"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="resize-gutter" id="gutter-right" role="separator" aria-orientation="vertical" aria-label="Resize Result pane" tabindex="0"></div>
+
+    <!-- Right Pane (30%): Result (Output / Canvas / Both) -->
+    <section id="pane-output" class="pane pane-output" aria-labelledby="result-heading">
+      <div class="pane-header">
+        <h2 id="result-heading" class="pane-title">Result</h2>
+        <div class="segmented" role="tablist" aria-label="Result view mode">
+          <button type="button" role="tab" class="seg-btn" id="view-output" data-result-mode="output" aria-selected="false">Output</button>
+          <button type="button" role="tab" class="seg-btn" id="view-canvas" data-result-mode="canvas" aria-selected="false">Canvas</button>
+          <button type="button" role="tab" class="seg-btn" id="view-both" data-result-mode="both" aria-selected="true">Both</button>
+        </div>
+      </div>
+
+      <div class="pane-body result-body" id="result-body" data-mode="both">
+        <div id="error-card-container"></div>
+
+        <div id="output-section" class="result-section">
+          <div class="section-label">Console Output</div>
+          <div id="output-lines" class="output-surface">
+            <div class="empty-state">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"/>
+                <path d="M10 8.5l5 3.5-5 3.5v-7z"/>
+              </svg>
+              <p>Press <strong>Run</strong> to see your language come alive</p>
+            </div>
+          </div>
+        </div>
+
+        <div id="canvas-section" class="result-section">
+          <div class="section-label-row">
+            <span class="section-label">Canvas</span>
+            <span class="header-meta">320 × 240</span>
+          </div>
+          <div class="canvas-frame">
+            <canvas id="studio-canvas" width="320" height="240" aria-label="2D drawing output canvas"></canvas>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
