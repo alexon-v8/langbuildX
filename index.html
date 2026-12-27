@@ -46,6 +46,156 @@
     </div>
   </dialog>
 
+  <!-- Phase 3: Universal "Connect Any AI" Engine Settings Drawer (never auto-opens) -->
+  <dialog id="engine-drawer" class="engine-drawer" closedby="any" aria-labelledby="engine-drawer-title">
+    <div class="engine-drawer-inner">
+      <header class="engine-drawer-header">
+        <div class="engine-drawer-title-group">
+          <h2 id="engine-drawer-title" class="engine-drawer-title">Engine Settings</h2>
+          <span id="engine-status-pill" class="engine-status-pill" data-status="offline" role="status" aria-live="polite">Offline</span>
+        </div>
+        <button type="button" id="engine-close-btn" class="icon-btn icon-btn-sm" aria-label="Close Engine Settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </header>
+
+      <p class="engine-drawer-subtitle">
+        langbuildX works offline without AI. Connect an AI below if you want help inventing rules automatically.
+      </p>
+
+      <div class="engine-tabs" role="tablist" aria-label="Engine setup modes">
+        <button
+          type="button"
+          role="tab"
+          id="engine-tab-link"
+          class="engine-tab"
+          aria-selected="true"
+          aria-controls="engine-panel-link"
+          data-engine-tab="link"
+        >Connect a Link</button>
+        <button
+          type="button"
+          role="tab"
+          id="engine-tab-local"
+          class="engine-tab"
+          aria-selected="false"
+          aria-controls="engine-panel-local"
+          data-engine-tab="local"
+        >Run Local Weights</button>
+      </div>
+
+      <div class="engine-drawer-body">
+        <!-- Tab 1: Connect a Link -->
+        <div role="tabpanel" id="engine-panel-link" aria-labelledby="engine-tab-link" class="engine-panel">
+          <div class="engine-field">
+            <span class="engine-label">Quick Presets</span>
+            <div id="engine-presets" class="engine-presets" aria-label="Provider quick presets">
+              <!-- Populated by app.js from AI_PRESETS -->
+            </div>
+          </div>
+
+          <div class="engine-field">
+            <label class="engine-label" for="engine-url-input">Server URL</label>
+            <input
+              type="url"
+              id="engine-url-input"
+              class="engine-input"
+              spellcheck="false"
+              autocomplete="off"
+              placeholder="http://127.0.0.1:11434/v1"
+            >
+          </div>
+
+          <div class="engine-field">
+            <label class="engine-label" for="engine-key-input">API Key</label>
+            <div class="engine-input-wrap">
+              <input
+                type="password"
+                id="engine-key-input"
+                class="engine-input engine-input-with-btn"
+                autocomplete="off"
+                placeholder="Optional for local servers"
+              >
+              <button
+                type="button"
+                id="engine-key-toggle"
+                class="engine-eye-btn"
+                aria-label="Show API key"
+                aria-pressed="false"
+                title="Show or hide API key"
+              >
+                <svg class="icon-eye-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/>
+                  <circle cx="12" cy="12" r="3"/>
+                </svg>
+                <svg class="icon-eye-closed" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+                  <path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94"/>
+                  <path d="M9.9 4.24A10.94 10.94 0 0 1 12 5c7 0 11 7 11 7a21.8 21.8 0 0 1-2.16 3.19"/>
+                  <path d="M1 1l22 22"/>
+                </svg>
+              </button>
+            </div>
+            <label class="checkbox-label engine-remember-row" for="engine-remember-key">
+              <input type="checkbox" id="engine-remember-key">
+              <span>Remember key in this browser</span>
+            </label>
+            <p class="engine-hint">When unchecked, your key stays in <code>sessionStorage</code> only (never <code>localStorage</code>).</p>
+          </div>
+
+          <div class="engine-field">
+            <div class="engine-label-row">
+              <label class="engine-label" for="engine-model-input">Model ID</label>
+              <button type="button" id="engine-fetch-models-btn" class="engine-inline-btn">Fetch Models</button>
+            </div>
+            <input
+              type="text"
+              id="engine-model-input"
+              list="engine-models-datalist"
+              class="engine-input"
+              spellcheck="false"
+              autocomplete="off"
+              placeholder="Pick a fetched model or type an ID"
+            >
+            <datalist id="engine-models-datalist"></datalist>
+          </div>
+
+          <div class="engine-actions">
+            <button type="button" id="engine-test-btn" class="engine-btn-primary">Test Connection</button>
+            <button type="button" id="engine-ping-chat-btn" class="secondary-btn">Ping Chat</button>
+          </div>
+
+          <div id="engine-result-box" class="engine-result-box" role="status" aria-live="polite" hidden></div>
+        </div>
+
+        <!-- Tab 2: Run Local Weights -->
+        <div role="tabpanel" id="engine-panel-local" aria-labelledby="engine-tab-local" class="engine-panel" hidden>
+          <div class="engine-field">
+            <label class="engine-label" for="engine-hf-input">Hugging Face Repo ID or Local .gguf Path</label>
+            <input
+              type="text"
+              id="engine-hf-input"
+              class="engine-input"
+              spellcheck="false"
+              autocomplete="off"
+              placeholder="ggml-org/gemma-4-E2B-GGUF"
+            >
+            <p class="engine-hint">Paste a repo like <code>ggml-org/gemma-4-E2B-GGUF</code>, a full Hugging Face URL, or a local <code>.gguf</code> file path.</p>
+          </div>
+
+          <div id="engine-local-commands" class="engine-local-commands">
+            <!-- Populated dynamically by app.js from buildLocalWeightCommands() -->
+          </div>
+
+          <button type="button" id="engine-connect-8080-btn" class="engine-btn-primary engine-btn-full">
+            Connect to localhost:8080
+          </button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Hidden file input for .langpack.json import -->
   <input type="file" id="import-langpack-input" accept=".json,.langpack.json" hidden>
 
@@ -144,15 +294,27 @@
         </div>
       </div>
 
-      <!-- Placeholder slots wired in Phases 3-4 -->
+      <!-- Active Phase 3 Engine button (always visible on desktop/laptop) -->
+      <button
+        type="button"
+        id="engine-btn"
+        class="engine-topbar-btn"
+        aria-haspopup="dialog"
+        aria-controls="engine-drawer"
+        title="Engine Settings — connect an optional AI (works offline too)"
+      >
+        <span id="engine-status-dot" class="engine-status-dot" data-status="offline" aria-hidden="true"></span>
+        <span>Engine</span>
+      </button>
+
+      <!-- Placeholder slot wired in Phase 4 -->
       <div class="future-slots" aria-label="Upcoming tools">
-        <button type="button" class="ghost-btn" disabled title="AI Architect — coming in Phase 3">
+        <button type="button" class="ghost-btn" disabled title="AI Architect — coming in Phase 4">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
           </svg>
           <span>AI Architect</span>
         </button>
-        <button type="button" class="ghost-btn" disabled title="Engine — coming in Phase 4">Engine</button>
       </div>
     </div>
   </header>
