@@ -10,17 +10,24 @@ import {
   STARTER_PROMPTS,
   MAX_REPAIR_RETRIES,
   createUndoSnapshot,
-  runArchitectAgent,
 } from "../ai-agent.js";
+import {
+  runWithActiveBrain,
+  formatBrainLabel,
+  saveActiveBrain,
+  discoverLocalServers,
+} from "../ai-router.js";
 import {
   getState,
   el,
+  emit,
   subscribe,
   pushUndoSnapshot,
   popUndoSnapshot,
   clearUndo,
   scheduleSave,
   setStatus,
+  showToast,
 } from "../state.js";
 import { isAiEngineConfigured, openEngineDrawer } from "./engine-drawer.js";
 import { getEditorValue, setEditorValue } from "./editor-panel.js";
@@ -33,11 +40,57 @@ let hooks = {
   onSwitchMobileOutput: () => {},
 };
 
+function isActiveBrainReady() {
+  const state = getState();
+  if (state.brain === "builtin") return true;
+  if (state.brain === "local") return Boolean(state.localServer?.baseUrl || isAiEngineConfigured());
+  return isAiEngineConfigured();
+}
+
+export function syncBrainPill() {
+  if (!dom.aiBrainPill) return;
+  const state = getState();
+  const label = formatBrainLabel({
+    brain: state.brain,
+    localServer: state.localServer,
+    engineConfig: state.engine,
+  });
+  dom.aiBrainPill.textContent = label;
+  dom.aiBrainPill.dataset.brain = state.brain;
+  dom.aiBrainPill.setAttribute("aria-label", `Active AI brain: ${label}. Click to switch.`);
+}
+
+export function syncLocalReadyBanner() {
+  if (!dom.aiLocalReadyBanner) return;
+  const state = getState();
+  const first = state.discoveredLocalServers?.[0];
+  const shouldShow = Boolean(first && state.brain === "builtin" && !state.ai.dismissedLocalBanner);
+  dom.aiLocalReadyBanner.hidden = !shouldShow;
+  if (shouldShow && dom.aiLocalReadyText) {
+    const model = first.modelId || "Local Model";
+    dom.aiLocalReadyText.textContent = `Local Neural AI Ready (${model}) — Switch to Neural?`;
+  }
+}
+
 export function syncAiConnectionState() {
+  syncBrainPill();
+  syncLocalReadyBanner();
   if (!dom.aiEmptyState || !dom.aiConnectedState) return;
-  const connected = isAiEngineConfigured();
-  dom.aiEmptyState.hidden = connected;
-  dom.aiConnectedState.hidden = !connected;
+  const state = getState();
+  const ready = isActiveBrainReady();
+  dom.aiEmptyState.hidden = ready;
+  dom.aiConnectedState.hidden = !ready;
+  if (!ready && dom.aiEmptyTitle && dom.aiEmptyDesc) {
+    if (state.brain === "local") {
+      dom.aiEmptyTitle.textContent = "Start or detect a Local Neural AI server";
+      dom.aiEmptyDesc.textContent =
+        "No local server (llama-server, Ollama, or LM Studio) is active yet. Open Engine Settings to start one, or switch back to Built-In Auto-AI.";
+    } else {
+      dom.aiEmptyTitle.textContent = "Connect a custom AI endpoint";
+      dom.aiEmptyDesc.textContent =
+        "Add a Server URL and Model ID in Engine Settings, or switch back to Built-In Auto-AI for instant offline editing.";
+    }
+  }
 }
 
 export function setAiPanelOpen(open) {
@@ -53,7 +106,7 @@ export function setAiPanelOpen(open) {
     if (window.matchMedia && window.matchMedia("(max-width: 960px)").matches) {
       hooks.onSwitchMobileOutput();
     }
-    if (isAiEngineConfigured() && dom.aiPromptInput && !dom.aiPromptInput.disabled) {
+    if (isActiveBrainReady() && dom.aiPromptInput && !dom.aiPromptInput.disabled) {
       requestAnimationFrame(() => dom.aiPromptInput.focus());
     }
   }
@@ -270,7 +323,7 @@ async function submitAiPrompt(explicitPrompt) {
     return;
   }
 
-  if (!isAiEngineConfigured()) {
+  if (!isActiveBrainReady()) {
     syncAiConnectionState();
     return;
   }
@@ -283,10 +336,11 @@ async function submitAiPrompt(explicitPrompt) {
   const controller = new AbortController();
   state.ai.abortController = controller;
   setAiRunningUI(true);
-  setStatus("AI drafting…", "ready");
+  setStatus(state.brain === "builtin" ? "Auto-AI synthesizing…" : "AI drafting…", "ready");
 
   try {
-    const result = await runArchitectAgent({
+    const result = await runWithActiveBrain({
+      brain: state.brain,
       prompt: promptText,
       currentIR: state.activeIR,
       engineConfig: {
@@ -294,6 +348,7 @@ async function submitAiPrompt(explicitPrompt) {
         apiKey: state.engine.apiKey,
         modelId: state.engine.modelId,
       },
+      localServer: state.localServer,
       signal: controller.signal,
       onStep: updateAiStepTracker,
     });
@@ -336,8 +391,16 @@ export function initAiPanel(options = {}) {
   dom.aiArchitectBtn = document.getElementById("ai-architect-btn");
   dom.aiPanel = document.getElementById("ai-architect-panel");
   dom.aiPanelCloseBtn = document.getElementById("ai-panel-close-btn");
+  dom.aiBrainPill = document.getElementById("ai-brain-pill");
+  dom.aiLocalReadyBanner = document.getElementById("ai-local-ready-banner");
+  dom.aiLocalReadyText = document.getElementById("ai-local-ready-text");
+  dom.aiSwitchLocalBtn = document.getElementById("ai-switch-local-btn");
+  dom.aiLocalBannerDismiss = document.getElementById("ai-local-banner-dismiss");
   dom.aiEmptyState = document.getElementById("ai-empty-state");
+  dom.aiEmptyTitle = document.getElementById("ai-empty-title");
+  dom.aiEmptyDesc = document.getElementById("ai-empty-desc");
   dom.aiConnectEngineBtn = document.getElementById("ai-connect-engine-btn");
+  dom.aiUseBuiltinBtn = document.getElementById("ai-use-builtin-btn");
   dom.aiConnectedState = document.getElementById("ai-connected-state");
   dom.aiStarterChips = document.getElementById("ai-starter-chips");
   dom.aiPromptInput = document.getElementById("ai-prompt-input");
@@ -386,7 +449,34 @@ export function initAiPanel(options = {}) {
     dom.aiArchitectBtn.focus();
   });
 
+  dom.aiBrainPill?.addEventListener("click", openEngineDrawer);
   dom.aiConnectEngineBtn?.addEventListener("click", openEngineDrawer);
+  dom.aiUseBuiltinBtn?.addEventListener("click", () => {
+    const state = getState();
+    state.brain = "builtin";
+    saveActiveBrain("builtin");
+    emit("brain-changed", "builtin");
+    syncAiConnectionState();
+    showToast("Switched to Built-In Auto-AI (Offline).", "info");
+  });
+
+  dom.aiSwitchLocalBtn?.addEventListener("click", () => {
+    const state = getState();
+    const first = state.discoveredLocalServers?.[0];
+    if (!first) return;
+    state.localServer = first;
+    state.brain = "local";
+    saveActiveBrain("local");
+    emit("brain-changed", "local");
+    syncAiConnectionState();
+    showToast(`Switched to Local Neural AI (${first.modelId || first.baseUrl}).`, "success");
+  });
+
+  dom.aiLocalBannerDismiss?.addEventListener("click", () => {
+    getState().ai.dismissedLocalBanner = true;
+    syncLocalReadyBanner();
+  });
+
   dom.aiSubmitBtn?.addEventListener("click", () => submitAiPrompt());
   dom.aiPromptInput?.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
@@ -418,5 +508,25 @@ export function initAiPanel(options = {}) {
   });
 
   subscribe("engine-config-changed", syncAiConnectionState);
+  subscribe("brain-changed", syncAiConnectionState);
+  subscribe("local-servers-discovered", syncAiConnectionState);
+  subscribe("undo", (snap) => {
+    if (dom.aiUndoBar) dom.aiUndoBar.hidden = !snap;
+  });
   syncAiConnectionState();
+
+  // Non-blocking startup local neural server auto-discovery
+  setTimeout(() => {
+    discoverLocalServers({ timeoutMs: 900 })
+      .then((servers) => {
+        if (!Array.isArray(servers)) return;
+        const state = getState();
+        state.discoveredLocalServers = servers;
+        if (servers.length > 0 && !state.localServer) {
+          state.localServer = servers[0];
+        }
+        emit("local-servers-discovered", servers);
+      })
+      .catch(() => {});
+  }, 400);
 }

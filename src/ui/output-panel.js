@@ -10,6 +10,8 @@ import { validateIR } from "../ir-schema.js";
 import { compile } from "../compiler.js";
 import { hasJsMacros } from "../storage.js";
 import { runInSandboxAsync } from "../sandbox.js";
+import { suggestAutoFix } from "../ai-builtin.js";
+import { createUndoSnapshot } from "../ai-agent.js";
 import { renderCanvasCommands } from "../runtimes/canvas-runtime.js";
 import { mountStoryRuntime } from "../runtimes/story-runtime.js";
 import { mountDataRuntime } from "../runtimes/data-runtime.js";
@@ -20,12 +22,14 @@ import {
   el,
   emit,
   subscribe,
+  pushUndoSnapshot,
   scheduleSave,
   setStatus,
   showToast,
 } from "../state.js";
 import {
   getEditorValue,
+  setEditorValue,
   updateEditorChrome,
   formatGeneratedJsWithLineMap,
   setGeneratedJsText,
@@ -92,7 +96,7 @@ export function setResultMode(mode) {
   }
 }
 
-export function renderErrorCard({ title, message, suggestion, isStepLimit = false }) {
+export function renderErrorCard({ title, message, suggestion, isStepLimit = false, autoFix = null }) {
   if (!dom.errorCardContainer) return;
   dom.errorCardContainer.innerHTML = "";
   const card = el("div", `error-card${isStepLimit ? " is-step-limit" : ""}`);
@@ -100,6 +104,39 @@ export function renderErrorCard({ title, message, suggestion, isStepLimit = fals
   card.appendChild(el("h3", "error-card-title", title));
   card.appendChild(el("p", "error-card-msg", message));
   if (suggestion) card.appendChild(el("p", "error-card-hint", suggestion));
+
+  if (autoFix) {
+    const actions = el("div", "error-card-actions");
+    const fixBtn = el("button", "error-autofix-btn", "⚡ Fix with Auto-AI");
+    fixBtn.type = "button";
+    fixBtn.addEventListener("click", () => {
+      fixBtn.disabled = true;
+      try {
+        const res = suggestAutoFix({
+          source: autoFix.source,
+          error: autoFix.error,
+          ir: autoFix.ir,
+        });
+        if (res?.ok && typeof res.fixedSource === "string") {
+          const state = getState();
+          pushUndoSnapshot(createUndoSnapshot(state.activeIR, autoFix.source, state.presetId));
+          setEditorValue(res.fixedSource);
+          scheduleSave();
+          showToast(res.explanation || "Fixed line with Auto-AI.", "success");
+          runCurrentProgram();
+        } else {
+          showToast(res?.error || "No safe automatic fix found for this error. Check the line hint above.", "info");
+          fixBtn.disabled = false;
+        }
+      } catch {
+        showToast("Couldn't compute an automatic fix right now.", "info");
+        fixBtn.disabled = false;
+      }
+    });
+    actions.appendChild(fixBtn);
+    card.appendChild(actions);
+  }
+
   dom.errorCardContainer.appendChild(card);
 }
 
@@ -257,6 +294,7 @@ export async function runCurrentProgram() {
       title: `Check line ${compiled.error.line}`,
       message: compiled.error.message,
       suggestion: compiled.error.suggestion,
+      autoFix: { source, error: compiled.error, ir: state.activeIR },
     });
     setStatus(`Check line ${compiled.error.line}`, "error");
     return;

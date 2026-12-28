@@ -14,8 +14,17 @@ import {
   pingChat,
   buildLocalWeightCommands,
 } from "../ai-connector.js";
-import { isNative, platform } from "../platform.js";
-import { getState, el, emit } from "../state.js";
+import { loadActiveBrain, saveActiveBrain } from "../ai-router.js";
+import {
+  isNative,
+  platform,
+  openFile,
+  detectLocalAiBinaries,
+  startManagedLlama,
+  stopManagedLlama,
+  getManagedLlamaStatus,
+} from "../platform.js";
+import { getState, el, emit, subscribe, showToast } from "../state.js";
 
 const ENGINE_STATUS_LABELS = {
   offline: "Offline",
@@ -368,6 +377,165 @@ async function handleEnginePingChat() {
   }
 }
 
+let managedPollTimer = null;
+
+function stopManagedPoll() {
+  if (managedPollTimer) {
+    clearInterval(managedPollTimer);
+    managedPollTimer = null;
+  }
+}
+
+export function syncBrainSelectorUI() {
+  const { brain } = getState();
+  for (const btn of dom.brainOptions || []) {
+    btn.setAttribute("aria-checked", String(btn.dataset.brain === brain));
+  }
+}
+
+export function setActiveBrain(brain) {
+  const state = getState();
+  const safe = brain === "local" || brain === "custom" ? brain : "builtin";
+  state.brain = safe;
+  saveActiveBrain(safe);
+  syncBrainSelectorUI();
+  emit("brain-changed", safe);
+}
+
+function renderDiscoveredServers(servers = getState().discoveredLocalServers || []) {
+  if (!dom.engineDiscoveredList) return;
+  dom.engineDiscoveredList.innerHTML = "";
+  if (!servers.length) {
+    dom.engineDiscoveredList.hidden = true;
+    return;
+  }
+  dom.engineDiscoveredList.hidden = false;
+  for (const srv of servers) {
+    const label = `Use Detected: ${srv.modelId || "Local Model"} (${srv.baseUrl})`;
+    const btn = el("button", "discovered-server-btn", label);
+    btn.type = "button";
+    btn.addEventListener("click", () => {
+      const state = getState();
+      state.localServer = srv;
+      setActiveBrain("local");
+      setEngineStatus("connected");
+      showToast(`Switched to ${srv.modelId || srv.baseUrl}.`, "success");
+    });
+    dom.engineDiscoveredList.appendChild(btn);
+  }
+}
+
+function setManagedStatus(text, kind = "idle") {
+  if (!dom.managedLlamaStatus) return;
+  dom.managedLlamaStatus.textContent = text;
+  dom.managedLlamaStatus.dataset.state = kind;
+}
+
+function renderManagedBins(bins) {
+  if (!dom.managedLlamaBins) return;
+  dom.managedLlamaBins.innerHTML = "";
+  const items = [
+    ["llama-server", Boolean(bins?.llama_server)],
+    ["ollama", Boolean(bins?.ollama)],
+  ];
+  for (const [name, found] of items) {
+    const pill = el("span", "local-bin-pill", `${found ? "● " : "○ "}${name}`);
+    pill.dataset.found = String(found);
+    dom.managedLlamaBins.appendChild(pill);
+  }
+}
+
+function updateManagedLogs(logs = []) {
+  if (!dom.managedLlamaLogs) return;
+  const text = Array.isArray(logs) ? logs.slice(-40).join("\n").trim() : "";
+  dom.managedLlamaLogs.hidden = !text;
+  dom.managedLlamaLogs.textContent = text;
+  if (text) dom.managedLlamaLogs.scrollTop = dom.managedLlamaLogs.scrollHeight;
+}
+
+function startHealthPolling(port = 8080) {
+  stopManagedPoll();
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+  let attempts = 0;
+  managedPollTimer = setInterval(async () => {
+    attempts += 1;
+    try {
+      const status = await getManagedLlamaStatus();
+      updateManagedLogs(status?.logs);
+      if (!status?.running && attempts > 2) {
+        stopManagedPoll();
+        setManagedStatus("Stopped", "idle");
+        if (dom.managedLlamaStartBtn) dom.managedLlamaStartBtn.disabled = false;
+        if (dom.managedLlamaStopBtn) dom.managedLlamaStopBtn.disabled = true;
+        return;
+      }
+      const modelsRes = await fetchModels({ baseUrl });
+      if (modelsRes?.ok) {
+        stopManagedPoll();
+        const modelId = modelsRes.models?.[0]?.id || dom.managedLlamaModelInput?.value.trim() || "local-model";
+        const state = getState();
+        state.localServer = {
+          baseUrl,
+          modelId,
+          models: modelsRes.models || [],
+          latencyMs: modelsRes.latencyMs || 0,
+        };
+        setEngineStatus("connected");
+        setManagedStatus(`Ready · ${modelId}`, "healthy");
+        setActiveBrain("local");
+        showToast(`Local Neural AI is ready (${modelId})!`, "success");
+      } else if (attempts >= 45) {
+        stopManagedPoll();
+        setManagedStatus("Still loading — check logs", "idle");
+      }
+    } catch {
+      if (attempts >= 45) stopManagedPoll();
+    }
+  }, 1500);
+}
+
+async function handleStartManagedLlama() {
+  const raw = dom.managedLlamaModelInput?.value.trim() || "ggml-org/gemma-4-E2B-GGUF";
+  const isGgufFile = /\.gguf$/i.test(raw) && !/^https?:\/\//i.test(raw);
+  const args = isGgufFile
+    ? ["-m", raw, "--port", "8080", "-c", "4096", "-ngl", "0"]
+    : ["-hf", raw, "--port", "8080", "-c", "4096", "-ngl", "0"];
+
+  if (dom.managedLlamaStartBtn) dom.managedLlamaStartBtn.disabled = true;
+  if (dom.managedLlamaStopBtn) dom.managedLlamaStopBtn.disabled = false;
+  setManagedStatus("Starting llama-server…", "idle");
+  updateManagedLogs([`Launching llama-server ${args.join(" ")}`]);
+
+  const res = await startManagedLlama(args);
+  if (res?.error) {
+    setManagedStatus(res.error, "error");
+    if (dom.managedLlamaStartBtn) dom.managedLlamaStartBtn.disabled = false;
+    if (dom.managedLlamaStopBtn) dom.managedLlamaStopBtn.disabled = true;
+    showToast(res.error, "error");
+    return;
+  }
+  getState().managedLlama = {
+    ...getState().managedLlama,
+    running: true,
+    pid: res?.pid ?? null,
+    port: res?.port ?? 8080,
+    modelId: raw,
+    status: res?.status || "starting",
+  };
+  startHealthPolling(res?.port ?? 8080);
+}
+
+async function handleStopManagedLlama() {
+  stopManagedPoll();
+  const res = await stopManagedLlama();
+  getState().managedLlama.running = false;
+  getState().managedLlama.status = "idle";
+  if (dom.managedLlamaStartBtn) dom.managedLlamaStartBtn.disabled = false;
+  if (dom.managedLlamaStopBtn) dom.managedLlamaStopBtn.disabled = true;
+  setManagedStatus(res?.stopped ? "Stopped" : "Idle", "idle");
+  showToast("Local Neural AI stopped.", "info");
+}
+
 export function initEngineDrawer() {
   dom.engineBtn = document.getElementById("engine-btn");
   dom.engineStatusDot = document.getElementById("engine-status-dot");
@@ -375,6 +543,17 @@ export function initEngineDrawer() {
   dom.engineCloseBtn = document.getElementById("engine-close-btn");
   dom.engineStatusPill = document.getElementById("engine-status-pill");
   dom.engineNativeBadge = document.getElementById("engine-native-badge");
+  dom.brainOptions = Array.from(document.querySelectorAll("#brain-selector [data-brain]"));
+  dom.engineNativeAiCard = document.getElementById("engine-native-ai-card");
+  dom.engineWebLocalNote = document.getElementById("engine-web-local-note");
+  dom.engineDiscoveredList = document.getElementById("engine-discovered-list");
+  dom.managedLlamaBins = document.getElementById("managed-llama-bins");
+  dom.managedLlamaModelInput = document.getElementById("managed-llama-model-input");
+  dom.managedLlamaBrowseBtn = document.getElementById("managed-llama-browse-btn");
+  dom.managedLlamaStartBtn = document.getElementById("managed-llama-start-btn");
+  dom.managedLlamaStopBtn = document.getElementById("managed-llama-stop-btn");
+  dom.managedLlamaStatus = document.getElementById("managed-llama-status");
+  dom.managedLlamaLogs = document.getElementById("managed-llama-logs");
   dom.engineTabs = Array.from(document.querySelectorAll("[data-engine-tab]"));
   dom.enginePanels = {
     link: document.getElementById("engine-panel-link"),
@@ -401,8 +580,44 @@ export function initEngineDrawer() {
     dom.engineNativeBadge.hidden = !isNative;
     if (isNative) dom.engineNativeBadge.dataset.platform = platform;
   }
+  if (dom.engineNativeAiCard) dom.engineNativeAiCard.hidden = !isNative;
+  if (dom.engineWebLocalNote) dom.engineWebLocalNote.hidden = isNative;
 
   const state = getState();
+  state.brain = loadActiveBrain();
+  syncBrainSelectorUI();
+
+  for (const btn of dom.brainOptions) {
+    btn.addEventListener("click", () => {
+      setActiveBrain(btn.dataset.brain);
+      if (btn.dataset.brain === "local" && state.discoveredLocalServers?.length && !state.localServer) {
+        state.localServer = state.discoveredLocalServers[0];
+        emit("brain-changed", "local");
+      }
+    });
+  }
+
+  subscribe("brain-changed", syncBrainSelectorUI);
+  subscribe("local-servers-discovered", (servers) => renderDiscoveredServers(servers));
+  renderDiscoveredServers();
+
+  if (isNative) {
+    detectLocalAiBinaries()
+      .then((bins) => renderManagedBins(bins))
+      .catch(() => {});
+    dom.managedLlamaBrowseBtn?.addEventListener("click", async () => {
+      try {
+        const picked = await openFile({ name: "GGUF Model", extensions: ["gguf"] });
+        if (picked && dom.managedLlamaModelInput) {
+          dom.managedLlamaModelInput.value = picked.path || picked.name || "";
+        }
+      } catch {
+        showToast("Unable to open file picker.", "error");
+      }
+    });
+    dom.managedLlamaStartBtn?.addEventListener("click", handleStartManagedLlama);
+    dom.managedLlamaStopBtn?.addEventListener("click", handleStopManagedLlama);
+  }
 
   dom.enginePresets.innerHTML = "";
   for (const preset of AI_PRESETS) {

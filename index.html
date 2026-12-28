@@ -62,11 +62,74 @@
       </header>
 
       <p class="engine-drawer-subtitle">
-        langbuildX works offline without AI. Connect an AI below if you want help inventing rules automatically.
+        Built-In Auto-AI works instantly offline. Upgrade anytime to a local neural model or custom AI endpoint.
       </p>
       <div id="engine-native-badge" class="engine-native-badge" hidden>
         <span class="engine-native-dot" aria-hidden="true"></span>
         <span>Native Mode — Direct AI Connection</span>
+      </div>
+
+      <!-- Phase 8: Top Active Brain Selector -->
+      <div class="brain-selector-wrap">
+        <span class="engine-label">Active AI Brain</span>
+        <div id="brain-selector" class="brain-selector" role="radiogroup" aria-label="Choose active AI brain">
+          <button type="button" role="radio" class="brain-option" data-brain="builtin" aria-checked="true">
+            <span class="brain-option-icon" aria-hidden="true">⚡</span>
+            <span class="brain-option-copy">
+              <span class="brain-option-title">Built-In Auto-AI <span class="brain-option-tag">Default</span></span>
+              <span class="brain-option-desc">Instant Offline · 0 MB · Synthesis &amp; Auto-Fix</span>
+            </span>
+          </button>
+          <button type="button" role="radio" class="brain-option" data-brain="local" aria-checked="false">
+            <span class="brain-option-icon" aria-hidden="true">🧠</span>
+            <span class="brain-option-copy">
+              <span class="brain-option-title">Auto Local Neural AI</span>
+              <span class="brain-option-desc">Desktop Sidecar or Detected Local Server</span>
+            </span>
+          </button>
+          <button type="button" role="radio" class="brain-option" data-brain="custom" aria-checked="false">
+            <span class="brain-option-icon" aria-hidden="true">☁️</span>
+            <span class="brain-option-copy">
+              <span class="brain-option-title">Custom AI Endpoint / Weights</span>
+              <span class="brain-option-desc">Any OpenAI-compatible URL, key, or .gguf</span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Phase 8: Native Desktop 1-Click Local Neural AI Card -->
+      <div id="engine-native-ai-card" class="local-ai-card" hidden>
+        <div class="local-ai-card-head">
+          <span class="local-ai-card-title">1-Click Install &amp; Start Local Neural AI</span>
+          <div id="managed-llama-bins" class="local-ai-bins" aria-live="polite"></div>
+        </div>
+        <div class="local-ai-model-row">
+          <input
+            type="text"
+            id="managed-llama-model-input"
+            class="engine-input"
+            value="ggml-org/gemma-4-E2B-GGUF"
+            placeholder="ggml-org/gemma-4-E2B-GGUF or path/to/model.gguf"
+            spellcheck="false"
+            autocomplete="off"
+            aria-label="Hugging Face repo or local GGUF model path"
+          >
+          <button type="button" id="managed-llama-browse-btn" class="secondary-btn">Browse .gguf</button>
+        </div>
+        <div class="local-ai-actions">
+          <button type="button" id="managed-llama-start-btn" class="engine-btn-primary">Start Local AI</button>
+          <button type="button" id="managed-llama-stop-btn" class="secondary-btn" disabled>Stop</button>
+          <span id="managed-llama-status" class="local-ai-status" role="status" aria-live="polite">Idle</span>
+        </div>
+        <pre id="managed-llama-logs" class="local-ai-logs" hidden></pre>
+      </div>
+
+      <!-- Phase 8: Calm Web Mode Local AI Note -->
+      <div id="engine-web-local-note" class="web-local-note">
+        <p class="web-local-note-text">
+          Browsers can't start local AI binaries directly due to sandbox limits. You can use <strong>Built-In Auto-AI</strong> offline right now, auto-switch to a running local server (Ollama, LM Studio, llama-server), or connect a Custom AI Link below.
+        </p>
+        <div id="engine-discovered-list" class="discovered-servers-list" hidden></div>
       </div>
 
       <div class="engine-tabs" role="tablist" aria-label="Engine setup modes">
@@ -570,6 +633,14 @@
                   <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
                 </svg>
                 <span class="ai-panel-title">AI Architect</span>
+                <button
+                  type="button"
+                  id="ai-brain-pill"
+                  class="ai-brain-pill"
+                  data-brain="builtin"
+                  title="Switch active AI brain in Engine Settings"
+                  aria-label="Active AI brain: Auto-AI (Offline). Click to switch."
+                >⚡ Auto-AI (Offline)</button>
                 <kbd id="ai-shortcut-hint" class="ai-kbd-hint">Ctrl+Shift+A</kbd>
               </div>
               <button type="button" id="ai-panel-close-btn" class="icon-btn icon-btn-sm" aria-label="Close AI Architect panel" title="Close AI Architect (Esc)">
@@ -579,19 +650,33 @@
               </button>
             </div>
 
-            <!-- Empty State (no baseUrl or modelId configured) -->
-            <div id="ai-empty-state" class="ai-empty-state">
-              <p class="ai-empty-title">Connect an AI engine to design rules</p>
-              <p class="ai-empty-desc">
-                AI Architect works with any OpenAI-compatible server (Ollama, LM Studio, llama.cpp, or cloud APIs) to draft, validate, and test new syntax rules. No fake replies — offline mode stays 100% private.
-              </p>
-              <button type="button" id="ai-connect-engine-btn" class="engine-btn-primary">
-                Connect an AI Engine
-              </button>
+            <!-- Phase 8: Friendly banner when local neural server is detected while on builtin -->
+            <div id="ai-local-ready-banner" class="ai-local-ready-banner" role="status" aria-live="polite" hidden>
+              <span id="ai-local-ready-text" class="ai-local-ready-text">Local Neural AI Ready — Switch to Neural?</span>
+              <div class="ai-local-ready-actions">
+                <button type="button" id="ai-switch-local-btn" class="ai-switch-local-btn">Switch</button>
+                <button type="button" id="ai-local-banner-dismiss" class="ai-undo-dismiss" aria-label="Dismiss local AI suggestion" title="Dismiss">×</button>
+              </div>
             </div>
 
-            <!-- Connected State -->
-            <div id="ai-connected-state" class="ai-connected-state" hidden>
+            <!-- Empty State (only shown when brain is custom/local and not yet configured) -->
+            <div id="ai-empty-state" class="ai-empty-state" hidden>
+              <p class="ai-empty-title" id="ai-empty-title">Connect an AI engine to design rules</p>
+              <p class="ai-empty-desc" id="ai-empty-desc">
+                Configure a Local Neural AI server or Custom AI endpoint in Engine Settings — or switch back to Built-In Auto-AI for instant offline editing.
+              </p>
+              <div class="ai-empty-actions">
+                <button type="button" id="ai-connect-engine-btn" class="engine-btn-primary">
+                  Open Engine Settings
+                </button>
+                <button type="button" id="ai-use-builtin-btn" class="secondary-btn">
+                  Use Auto-AI (Offline)
+                </button>
+              </div>
+            </div>
+
+            <!-- Connected State (unlocked by default with Built-In Auto-AI!) -->
+            <div id="ai-connected-state" class="ai-connected-state">
               <div id="ai-starter-chips" class="ai-starter-chips" aria-label="Starter prompts">
                 <!-- Populated by app.js from STARTER_PROMPTS -->
               </div>

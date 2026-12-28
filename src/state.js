@@ -101,6 +101,17 @@ const state = {
   macroFormOpen: false,
   hasTrustedJsMacros: false,
   untrustedJsMacros: [],
+  brain: "builtin",
+  localServer: null,
+  discoveredLocalServers: [],
+  managedLlama: {
+    running: false,
+    pid: null,
+    port: 8080,
+    modelId: "",
+    logs: [],
+    status: "idle",
+  },
   engine: {
     status: "offline",
     presetId: "",
@@ -116,6 +127,7 @@ const state = {
     pendingProposal: null,
     undoSnapshot: null,
     lastPrompt: "",
+    dismissedLocalBanner: false,
   },
 };
 

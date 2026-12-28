@@ -351,7 +351,7 @@ export function listenOpenLangpack(callback) {
 }
 
 /**
- * Launch a local llama-server process (disabled until the managed runtime in Phase 8).
+ * Launch a local llama-server process (legacy Phase 5 stub; prefer startManagedLlama).
  * @param {string[]} _args
  * @returns {Promise<never>}
  */
@@ -360,3 +360,87 @@ export async function launchLlamaServer(_args) {
     "Managed local llama-server runtime is not yet available (arriving in Phase 8)."
   );
 }
+
+/**
+ * Detect whether `llama-server` or `ollama` binaries are available on PATH.
+ * In browser mode, returns `{ llama_server: false, ollama: false }`.
+ * @returns {Promise<{ llama_server: boolean, ollama: boolean }>}
+ */
+export async function detectLocalAiBinaries() {
+  const invoke = isNative ? getInvoke() : null;
+  if (!invoke) {
+    return { llama_server: false, ollama: false };
+  }
+  const result = await invoke("detect_local_ai_binaries");
+  return {
+    llama_server: Boolean(result?.llama_server),
+    ollama: Boolean(result?.ollama),
+  };
+}
+
+/**
+ * Start a managed desktop `llama-server` sidecar process with strictly validated args.
+ * In browser mode, returns a safe non-throwing unsupported status object.
+ * @param {string[]} args
+ * @returns {Promise<{ pid: number | null, port: number | null, status: string, error?: string }>}
+ */
+export async function startManagedLlama(args = []) {
+  const invoke = isNative ? getInvoke() : null;
+  if (!invoke) {
+    return {
+      pid: null,
+      port: null,
+      status: "unsupported",
+      error: "Managed local llama-server runtime is only available in the desktop app.",
+    };
+  }
+  const result = await invoke("start_managed_llama", {
+    args: Array.isArray(args) ? args.map(String) : [],
+  });
+  return {
+    pid: typeof result?.pid === "number" ? result.pid : null,
+    port: typeof result?.port === "number" ? result.port : null,
+    status: typeof result?.status === "string" ? result.status : "starting",
+  };
+}
+
+/**
+ * Stop the currently tracked managed `llama-server` process, if any.
+ * In browser mode, returns `{ stopped: false }`.
+ * @returns {Promise<{ stopped: boolean }>}
+ */
+export async function stopManagedLlama() {
+  const invoke = isNative ? getInvoke() : null;
+  if (!invoke) {
+    return { stopped: false };
+  }
+  const stopped = await invoke("stop_managed_llama");
+  return { stopped: Boolean(stopped) };
+}
+
+/**
+ * Query the current state and recent logs of the managed `llama-server` sidecar.
+ * In browser mode, returns a safe non-running status object.
+ * @returns {Promise<{ running: boolean, pid: number | null, port: number | null, model_id: string | null, logs: string[] }>}
+ */
+export async function getManagedLlamaStatus() {
+  const invoke = isNative ? getInvoke() : null;
+  if (!invoke) {
+    return {
+      running: false,
+      pid: null,
+      port: null,
+      model_id: null,
+      logs: [],
+    };
+  }
+  const result = await invoke("get_managed_llama_status");
+  return {
+    running: Boolean(result?.running),
+    pid: typeof result?.pid === "number" ? result.pid : null,
+    port: typeof result?.port === "number" ? result.port : null,
+    model_id: typeof result?.model_id === "string" ? result.model_id : null,
+    logs: Array.isArray(result?.logs) ? result.logs.map(String) : [],
+  };
+}
+

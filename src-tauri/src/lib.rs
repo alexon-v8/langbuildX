@@ -13,6 +13,8 @@ use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_http::reqwest;
 
+mod ai_manager;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct OpenedFile {
     pub name: String,
@@ -295,6 +297,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(HttpState::default())
         .manage(PendingOpenFile::default())
+        .manage(ai_manager::AiRuntimeManager::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_http::init())
@@ -328,17 +331,26 @@ pub fn run() {
             cancel_ai_request,
             check_local_server,
             take_pending_open_file,
+            ai_manager::detect_local_ai_binaries,
+            ai_manager::start_managed_llama,
+            ai_manager::stop_managed_llama,
+            ai_manager::get_managed_llama_status,
         ])
         .build(tauri::generate_context!())
         .expect("error while building langbuildX");
 
-    app.run(|_app_handle, _event| {
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = &event {
+            if let Some(mgr) = app_handle.try_state::<ai_manager::AiRuntimeManager>() {
+                mgr.shutdown();
+            }
+        }
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
-        if let tauri::RunEvent::Opened { urls } = _event {
+        if let tauri::RunEvent::Opened { urls } = event {
             for url in urls {
                 if let Ok(path) = url.to_file_path() {
                     if let Some(opened) = read_langpack_file(&path) {
-                        let _ = _app_handle.emit("open-langpack-file", opened);
+                        let _ = app_handle.emit("open-langpack-file", opened);
                         break;
                     }
                 }
