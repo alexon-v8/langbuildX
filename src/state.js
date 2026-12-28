@@ -6,6 +6,40 @@ import { PRESETS, cloneIR } from "./ir-schema.js";
 import { saveWorkspaceStateNow, createDebouncedSaver } from "./storage.js";
 
 export const STORAGE_HIDE_WELCOME = "langbuildx_hide_welcome";
+export const STORAGE_WORKSPACE_MODE = "langbuildx_workspace_mode_v1";
+export const STORAGE_THEME = "langbuildx_theme_v1";
+
+export function readWorkspaceMode() {
+  try {
+    const v = localStorage.getItem(STORAGE_WORKSPACE_MODE);
+    return v === "pro" || v === "simple" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeWorkspaceMode(mode) {
+  try {
+    localStorage.setItem(STORAGE_WORKSPACE_MODE, mode === "pro" ? "pro" : "simple");
+  } catch {}
+}
+
+export function readTheme() {
+  try {
+    const v = localStorage.getItem(STORAGE_THEME);
+    return v === "vs-dark-plus" || v === "hc-light" || v === "soft-dark" ? v : "soft-dark";
+  } catch {
+    return "soft-dark";
+  }
+}
+
+export function writeTheme(theme) {
+  const safe = theme === "vs-dark-plus" || theme === "hc-light" ? theme : "soft-dark";
+  try {
+    localStorage.setItem(STORAGE_THEME, safe);
+  } catch {}
+  return safe;
+}
 
 export const RULE_META = {
   PRINT: {
@@ -95,6 +129,14 @@ const state = {
   activeLine: 1,
   hasRun: false,
   lastCompiled: null,
+  lastAst: [],
+  lastEnv: {},
+  lastOutput: [],
+  lastArtifacts: null,
+  workspaceMode: "simple",
+  theme: "soft-dark",
+  breakpoints: new Set(),
+  debugSession: null,
   leftPct: 30,
   rightPct: 30,
   openAccordions: new Set(["talk"]),

@@ -11,6 +11,10 @@ import { STORAGE_KEY, loadWorkspaceState, exportLangpack, parseLangpack, exportS
 import { isNative, openFile, listenOpenLangpack } from "./platform.js";
 import {
   STORAGE_HIDE_WELCOME,
+  readWorkspaceMode,
+  writeWorkspaceMode,
+  readTheme,
+  writeTheme,
   getState,
   el,
   scheduleSave,
@@ -22,10 +26,25 @@ import {
   bindResizeGutters,
 } from "./state.js";
 import { initRulesPanel, renderRulesPanel } from "./ui/rules-panel.js";
-import { initEditorPanel, updateEditorChrome, syncJsonAndTests, resetTestsPanel, getEditorValue, setEditorValue, getEditorEl } from "./ui/editor-panel.js";
+import { initEditorPanel, updateEditorChrome, syncJsonAndTests, resetTestsPanel, getEditorValue, setEditorValue, getEditorEl, runAllTests } from "./ui/editor-panel.js";
 import { initOutputPanel, runCurrentProgram, clearResults, renderErrorCard, setResultMode, syncResultTabs, evaluateJsMacroTrust } from "./ui/output-panel.js";
 import { initEngineDrawer } from "./ui/engine-drawer.js";
 import { initAiPanel, setAiPanelOpen, toggleAiPanel, resetAiUiOnReset } from "./ui/ai-panel.js";
+import { createCommandPalette } from "./ui/command-palette.js";
+import {
+  initProIde,
+  syncProIde,
+  startDebugSession,
+  debugStepForward,
+  debugStepBack,
+  debugContinue,
+  debugStop,
+  toggleSplitEditor,
+  toggleMinimap,
+  toggleBottomPanel,
+  toggleFindBar,
+  createNewVfsFile,
+} from "./ui/pro-ide.js";
 
 const $ = (id) => document.getElementById(id);
 const state = getState();
@@ -33,6 +52,43 @@ const PRIMARY_TAB = { "quest-script": "story", "flow-data": "data", "beat-lang":
 const tagFor = (m) => { const bs = m.syntax?.blockStyle || m.blockStyle; return bs === "end_keyword" ? `end: ${m.syntax?.endKeyword || m.endKeyword || "end"}` : bs === "braces" ? "braces { }" : bs === "section_headers" ? "[sections]" : "indent"; };
 const readHideWelcome = () => { try { return localStorage.getItem(STORAGE_HIDE_WELCOME) === "1"; } catch { return false; } };
 const writeHideWelcome = (flag) => { try { flag ? localStorage.setItem(STORAGE_HIDE_WELCOME, "1") : localStorage.removeItem(STORAGE_HIDE_WELCOME); } catch {} };
+
+function applyTheme(theme) {
+  const safe = writeTheme(theme);
+  state.theme = safe;
+  document.documentElement.dataset.theme = safe;
+  for (const btn of document.querySelectorAll("[data-theme-option]")) {
+    btn.setAttribute("aria-checked", String(btn.dataset.themeOption === safe));
+  }
+  const metaScheme = document.querySelector('meta[name="color-scheme"]');
+  if (metaScheme) metaScheme.content = safe === "hc-light" ? "light" : "dark";
+}
+
+function applyWorkspaceMode(mode, { persist = true } = {}) {
+  const next = mode === "pro" ? "pro" : "simple";
+  state.workspaceMode = next;
+  if (persist) writeWorkspaceMode(next);
+
+  const ws = $("workspace");
+  const ide = $("pro-ide-shell");
+  const mobTabs = document.querySelector(".mobile-tabs");
+  const isPro = next === "pro";
+
+  if (ws) ws.hidden = isPro;
+  if (ide) ide.hidden = !isPro;
+  if (mobTabs) mobTabs.style.display = isPro ? "none" : "";
+
+  for (const btn of document.querySelectorAll("[data-workspace-mode]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.workspaceMode === next));
+  }
+
+  if (isPro) {
+    syncProIde({ fromSimpleCode: true });
+  } else {
+    renderRulesPanel();
+    updateEditorChrome();
+  }
+}
 
 function syncHeaderAndViews({ run = false, resetTests = true, clear = false, resultMode = null } = {}) {
   $("preset-select").value = state.presetId;
@@ -43,6 +99,7 @@ function syncHeaderAndViews({ run = false, resetTests = true, clear = false, res
   updateEditorChrome();
   if (resetTests) resetTestsPanel();
   if (resultMode) setResultMode(resultMode);
+  syncProIde({ fromSimpleCode: true });
   if (run) runCurrentProgram();
 }
 
@@ -203,6 +260,67 @@ function init() {
   bindResizeGutters();
   for (const tab of document.querySelectorAll(".mobile-tabs [role='tab']")) tab.addEventListener("click", () => switchMobilePane(tab.dataset.pane));
 
+  // Phase 9: Theme selector (Engine Settings) & Mode Switcher (Top Bar)
+  applyTheme(readTheme());
+  for (const btn of document.querySelectorAll("[data-theme-option]")) {
+    btn.addEventListener("click", () => applyTheme(btn.dataset.themeOption));
+  }
+  for (const btn of document.querySelectorAll("[data-workspace-mode]")) {
+    btn.addEventListener("click", () => applyWorkspaceMode(btn.dataset.workspaceMode));
+  }
+
+  const openEngineSettings = () => {
+    const d = $("engine-drawer");
+    if (d && !d.open) d.showModal();
+  };
+  const openAiArchitect = () => {
+    if (state.workspaceMode === "pro") applyWorkspaceMode("simple", { persist: false });
+    setAiPanelOpen(true);
+  };
+  const runAndSync = async () => {
+    await runCurrentProgram();
+    if (state.workspaceMode === "pro") syncProIde({ fromSimpleCode: true });
+  };
+
+  initProIde({
+    onRun: runAndSync,
+    onSwitchMode: (m) => applyWorkspaceMode(m),
+    onOpenSettings: openEngineSettings,
+    onOpenAi: openAiArchitect,
+    onIrSynced: () => {
+      $("lang-name-input").value = state.activeIR.meta?.name || "Untitled Language";
+      renderRulesPanel();
+      syncResultTabs(state.activeIR, state.lastArtifacts);
+    },
+  });
+
+  const palette = createCommandPalette({
+    getCommands: () => {
+      const cmds = [
+        { category: "View", label: state.workspaceMode === "pro" ? "Switch to Simple Mode" : "Switch to Pro IDE Mode", shortcut: "Ctrl+Alt+P", run: () => applyWorkspaceMode(state.workspaceMode === "pro" ? "simple" : "pro") },
+        { category: "Theme", label: "Soft Dark", run: () => applyTheme("soft-dark") },
+        { category: "Theme", label: "VS Dark+", run: () => applyTheme("vs-dark-plus") },
+        { category: "Theme", label: "High-Contrast Light", run: () => applyTheme("hc-light") },
+        { category: "Run", label: "Run Code", shortcut: "Ctrl+Enter", run: runAndSync },
+        { category: "Debug", label: "Start Debug", shortcut: "F5", run: () => { if (state.workspaceMode !== "pro") applyWorkspaceMode("pro"); startDebugSession(); } },
+        { category: "Test", label: "Run All Tests", run: () => runAllTests() },
+        { category: "Editor", label: "Toggle Split Editor", shortcut: "Ctrl+\\", run: () => { if (state.workspaceMode !== "pro") applyWorkspaceMode("pro"); toggleSplitEditor(); } },
+        { category: "Editor", label: "Toggle Minimap", run: () => { if (state.workspaceMode !== "pro") applyWorkspaceMode("pro"); toggleMinimap(); } },
+        { category: "View", label: "Toggle Bottom Panel", shortcut: "Ctrl+J", run: () => { if (state.workspaceMode !== "pro") applyWorkspaceMode("pro"); toggleBottomPanel(); } },
+        { category: "AI", label: "Open AI Architect", shortcut: "Ctrl+Shift+A", run: openAiArchitect },
+        { category: "Settings", label: "Open Engine Settings", run: openEngineSettings },
+        { category: "File", label: "Create New File", run: () => { if (state.workspaceMode !== "pro") applyWorkspaceMode("pro"); createNewVfsFile(); } },
+        { category: "Export", label: "Export Language Pack (.lbx)", run: () => $("export-langpack-btn")?.click() },
+        { category: "Export", label: "Export Standalone App (.html)", run: () => $("export-html-btn")?.click() },
+      ];
+      for (const p of Object.values(PRESETS)) {
+        cmds.push({ category: "Preset", label: p.label, description: p.tagline, run: () => loadPreset(p.id, { autoRun: true, save: true }) });
+      }
+      return cmds;
+    },
+  });
+  $("cmd-palette-btn")?.addEventListener("click", () => palette.open());
+
   const resetDialog = $("reset-confirm-dialog");
   $("reset-cancel-btn")?.addEventListener("click", () => resetDialog?.close());
   $("reset-confirm-btn")?.addEventListener("click", () => {
@@ -217,13 +335,50 @@ function init() {
 
   select.addEventListener("change", () => (select.value === "scratch" ? loadScratchIR({ save: true }) : loadPreset(select.value, { autoRun: true, save: true })));
   $("lang-name-input").addEventListener("input", (e) => { state.activeIR.meta.name = e.target.value.trim() || "Untitled Language"; syncJsonAndTests(); scheduleSave(); });
-  $("run-btn").addEventListener("click", runCurrentProgram);
+  $("run-btn").addEventListener("click", runAndSync);
   $("clear-output-btn").addEventListener("click", () => { clearResults(); setStatus("Ready", "ready"); });
 
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && document.activeElement !== getEditorEl() && document.activeElement !== $("ai-prompt-input")) { e.preventDefault(); runCurrentProgram(); }
-    else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "a") { e.preventDefault(); toggleAiPanel(); }
-    else if (e.key === "Escape" && !document.querySelector("dialog[open]") && $("save-export-dropdown").hidden && state.ai.open) { e.preventDefault(); setAiPanelOpen(false); $("ai-architect-btn")?.focus(); }
+    const mod = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+    if ((mod && e.shiftKey && key === "p") || e.key === "F1") {
+      e.preventDefault();
+      palette.toggle();
+    } else if (mod && e.altKey && key === "p") {
+      e.preventDefault();
+      applyWorkspaceMode(state.workspaceMode === "pro" ? "simple" : "pro");
+    } else if (state.workspaceMode === "pro" && mod && e.key === "\\") {
+      e.preventDefault();
+      toggleSplitEditor();
+    } else if (state.workspaceMode === "pro" && mod && key === "j") {
+      e.preventDefault();
+      toggleBottomPanel();
+    } else if (state.workspaceMode === "pro" && mod && (key === "f" || key === "h")) {
+      e.preventDefault();
+      toggleFindBar(key === "h");
+    } else if (state.workspaceMode === "pro" && e.key === "F5" && e.shiftKey) {
+      e.preventDefault();
+      debugStop();
+    } else if (state.workspaceMode === "pro" && e.key === "F5") {
+      e.preventDefault();
+      state.debugSession ? debugContinue() : startDebugSession();
+    } else if (state.workspaceMode === "pro" && e.key === "F10") {
+      e.preventDefault();
+      debugStepForward();
+    } else if (state.workspaceMode === "pro" && e.key === "F9") {
+      e.preventDefault();
+      debugStepBack();
+    } else if (mod && e.key === "Enter" && document.activeElement !== getEditorEl() && document.activeElement !== $("ai-prompt-input")) {
+      e.preventDefault();
+      runAndSync();
+    } else if (mod && e.shiftKey && key === "a") {
+      e.preventDefault();
+      toggleAiPanel();
+    } else if (e.key === "Escape" && !document.querySelector("dialog[open]") && $("save-export-dropdown").hidden && state.ai.open) {
+      e.preventDefault();
+      setAiPanelOpen(false);
+      $("ai-architect-btn")?.focus();
+    }
   });
   listenOpenLangpack((file) => { if (file?.content) importLangpackText(file.content, file.name || "opened.lbx"); });
 
@@ -236,6 +391,11 @@ function init() {
     loadPreset("english-like", { autoRun: false, save: false });
     if (!readHideWelcome()) $("welcome-dialog").showModal();
   }
+
+  // Restore workspace mode (narrow mobile viewports <= 960px default to Simple Mode)
+  const storedMode = readWorkspaceMode();
+  const isNarrow = typeof window !== "undefined" && window.innerWidth <= 960;
+  applyWorkspaceMode(isNarrow ? "simple" : (storedMode || "simple"), { persist: false });
 }
 
 init();

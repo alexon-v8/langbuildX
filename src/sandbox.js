@@ -9,6 +9,7 @@
  */
 
 export const MAX_STEPS = 10000;
+export const MAX_TRACE = 2000;
 
 class StepLimitError extends Error {
   constructor(line, maxSteps) {
@@ -52,6 +53,36 @@ function cloneJsonSafe(value) {
   } catch {
     return String(value);
   }
+}
+
+function cloneEnvValue(value) {
+  if (value === null || value === undefined) return value;
+  const t = typeof value;
+  if (t === "number" || t === "boolean") return value;
+  if (t === "string") return value.length > 500 ? `${value.slice(0, 500)}…` : value;
+  if (t === "function") return "[Function]";
+  if (Array.isArray(value)) {
+    return value.slice(0, 32).map((item) => {
+      if (item === null || item === undefined) return item;
+      const it = typeof item;
+      if (it === "number" || it === "boolean") return item;
+      if (it === "string") return item.length > 120 ? `${item.slice(0, 120)}…` : item;
+      if (it === "function") return "[Function]";
+      return cloneJsonSafe(item);
+    });
+  }
+  return cloneJsonSafe(value);
+}
+
+function cloneEnvSnapshot(env) {
+  const snap = {};
+  if (!env || typeof env !== "object") return snap;
+  const keys = Object.keys(env);
+  for (let i = 0; i < keys.length && i < 128; i++) {
+    const k = keys[i];
+    snap[k] = cloneEnvValue(env[k]);
+  }
+  return snap;
 }
 
 function coerceCell(value) {
@@ -163,10 +194,19 @@ function parseCsvLine(line) {
   return result;
 }
 
-function createRuntimeContext(maxSteps) {
+function createRuntimeContext(maxSteps, options = {}) {
   const limit = Number.isFinite(maxSteps) ? maxSteps : MAX_STEPS;
+  const debug = Boolean(options && options.debug);
+  const initialEnv = options && options.initialEnv && typeof options.initialEnv === "object"
+    ? options.initialEnv
+    : null;
   const output = [];
   const commands = [];
+  const trace = [];
+  const __env = Object.create(null);
+  if (initialEnv) {
+    Object.assign(__env, initialEnv);
+  }
   const story = { startScene: null, scenes: [], initialFlags: {} };
   const data = { tables: [], views: [] };
   const audio = { tempo: 120, loop: false, events: [] };
@@ -192,6 +232,17 @@ function createRuntimeContext(maxSteps) {
     if (steps > limit) {
       throw new StepLimitError(line || 1, limit);
     }
+  };
+
+  const __trace = (line) => {
+    if (!debug || trace.length >= MAX_TRACE) return;
+    trace.push({
+      step: steps,
+      line: Number(line) || 1,
+      envSnapshot: cloneEnvSnapshot(__env),
+      outputLen: output.length,
+      canvasLen: commands.length,
+    });
   };
 
   const __canvas = {
@@ -631,9 +682,13 @@ function createRuntimeContext(maxSteps) {
     output,
     commands,
     artifacts,
+    trace,
     getSteps: () => steps,
+    getFinalEnv: () => cloneEnvSnapshot(__env),
     __print,
     __step,
+    __trace,
+    __env,
     __canvas,
     __story,
     __data,
@@ -652,23 +707,36 @@ function createRuntimeContext(maxSteps) {
  *     artifacts: object,
  *     steps: number,
  *     durationMs: number,
+ *     trace: Array<{ step: number, line: number, envSnapshot: object, outputLen: number, canvasLen: number }>,
+ *     finalEnv: object,
  *     error: null | { line: number, message: string, kind: "step_limit" | "runtime" }
  *   }
  */
 export function runInSandbox(compiledCode, options = {}) {
   const maxSteps = Number.isFinite(options.maxSteps) ? options.maxSteps : MAX_STEPS;
-  const ctx = createRuntimeContext(maxSteps);
+  const debug = Boolean(options && options.debug);
+  const initialEnv = options && options.initialEnv && typeof options.initialEnv === "object"
+    ? options.initialEnv
+    : null;
+  const ctx = createRuntimeContext(maxSteps, { debug, initialEnv });
 
   const start = typeof performance !== "undefined" ? performance.now() : Date.now();
   let error = null;
 
   try {
+    // Reuse sandbox-provided __env so initialEnv seeding, __trace snapshots,
+    // and finalEnv extraction all observe the live variable scope.
+    const preparedCode = String(compiledCode ?? "").replace(
+      /^\s*const __env = Object\.create\(null\);/,
+      "/* __env provided by sandbox */"
+    );
+
     // Track current source line via __line inside generated code
     const wrapped = `"use strict";
 let __line = 1;
 let __pipe = null;
 try {
-${compiledCode}
+${preparedCode}
 } catch (__err) {
   if (__err && __err.kind === "step_limit") throw __err;
   const e = new Error(__err && __err.message ? __err.message : String(__err));
@@ -682,6 +750,8 @@ ${compiledCode}
     const runner = new Function(
       "__print",
       "__step",
+      "__trace",
+      "__env",
       "__canvas",
       "__story",
       "__data",
@@ -706,6 +776,8 @@ ${compiledCode}
     runner(
       ctx.__print,
       ctx.__step,
+      ctx.__trace,
+      ctx.__env,
       ctx.__canvas,
       ctx.__story,
       ctx.__data,
@@ -743,6 +815,8 @@ ${compiledCode}
     artifacts: ctx.artifacts,
     steps: ctx.getSteps(),
     durationMs,
+    trace: ctx.trace,
+    finalEnv: ctx.getFinalEnv(),
     error,
   };
 }
@@ -757,9 +831,13 @@ let workerRequestSeq = 0;
 export function runInSandboxAsync(compiledCode, options = {}) {
   const maxSteps = Number.isFinite(options.maxSteps) ? options.maxSteps : MAX_STEPS;
   const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 3000;
+  const debug = Boolean(options && options.debug);
+  const initialEnv = options && options.initialEnv && typeof options.initialEnv === "object"
+    ? options.initialEnv
+    : null;
 
   if (typeof Worker === "undefined") {
-    return Promise.resolve(runInSandbox(compiledCode, { maxSteps }));
+    return Promise.resolve(runInSandbox(compiledCode, { maxSteps, debug, initialEnv }));
   }
 
   return new Promise((resolve) => {
@@ -794,7 +872,7 @@ export function runInSandboxAsync(compiledCode, options = {}) {
       worker = new Worker(new URL("./sandbox-worker.js", import.meta.url), { type: "module" });
     } catch {
       // Fallback to synchronous sandbox if module Worker cannot be created in this environment.
-      finish(runInSandbox(compiledCode, { maxSteps }));
+      finish(runInSandbox(compiledCode, { maxSteps, debug, initialEnv }));
       return;
     }
 
@@ -806,6 +884,8 @@ export function runInSandboxAsync(compiledCode, options = {}) {
         artifacts: createEmptyArtifacts(),
         steps: 0,
         durationMs: timeoutMs,
+        trace: [],
+        finalEnv: {},
         error: {
           line: 1,
           message: `Execution timed out after ${timeoutMs}ms and the sandbox worker was terminated.`,
@@ -833,6 +913,8 @@ export function runInSandboxAsync(compiledCode, options = {}) {
         artifacts,
         steps: Number.isFinite(data.steps) ? data.steps : 0,
         durationMs: Number.isFinite(data.durationMs) ? data.durationMs : 0,
+        trace: Array.isArray(data.trace) ? data.trace : [],
+        finalEnv: data.finalEnv && typeof data.finalEnv === "object" ? data.finalEnv : {},
         error: data.error ?? null,
       });
     };
@@ -845,6 +927,8 @@ export function runInSandboxAsync(compiledCode, options = {}) {
         artifacts: createEmptyArtifacts(),
         steps: 0,
         durationMs: 0,
+        trace: [],
+        finalEnv: {},
         error: {
           line: 1,
           message: event?.message || "Sandbox worker encountered an unexpected error.",
@@ -853,7 +937,13 @@ export function runInSandboxAsync(compiledCode, options = {}) {
       });
     };
 
-    worker.postMessage({ id, compiledCode: String(compiledCode ?? ""), maxSteps });
+    worker.postMessage({
+      id,
+      compiledCode: String(compiledCode ?? ""),
+      maxSteps,
+      debug,
+      initialEnv,
+    });
   });
 }
 

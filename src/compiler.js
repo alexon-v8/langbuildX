@@ -640,12 +640,17 @@ function getIndentWidth(line) {
  *     error: null | { line: number, message: string, raw: string, suggestion: string }
  *   }
  */
-export function compile(source, ir) {
+export function compile(source, ir, options = {}) {
+  const debug = Boolean(options && options.debug);
+  const knownVars = Array.isArray(options && options.knownVars) ? options.knownVars : [];
+  const ast = [];
+
   if (!ir || !ir.meta || !Array.isArray(ir.rules)) {
     return {
       ok: false,
       code: "",
       lineMap: {},
+      ast,
       error: {
         line: 1,
         message: "Active language definition (IR) is missing or invalid.",
@@ -686,7 +691,9 @@ export function compile(source, ir) {
     }));
 
   const opReplacements = buildOperatorReplacements(ir.operators, caseSensitive);
-  const declaredVars = new Set();
+  const declaredVars = new Set(
+    knownVars.filter((v) => typeof v === "string" && v.trim()).map((v) => v.trim())
+  );
 
   const endKeywordRegex =
     blockStyle === "end_keyword" && endKeyword
@@ -706,22 +713,29 @@ export function compile(source, ir) {
 
   const jsLines = [];
   const lineMap = {};
+  const blockStack = [];
+  let repeatCounter = 0;
+
+  const pad = () => "  ".repeat(blockStack.length);
+
   const emit = (text, srcLine) => {
     jsLines.push(text);
     if (srcLine) {
+      lineMap[jsLines.length] = srcLine;
+    }
+    if (debug && srcLine && text.trim() === `__line = ${srcLine};`) {
+      jsLines.push(`${pad()}__trace(${srcLine});`);
       lineMap[jsLines.length] = srcLine;
     }
   };
 
   emit("const __env = Object.create(null);");
 
-  const blockStack = [];
-  let repeatCounter = 0;
-
   const fail = (line, message, raw, suggestion) => ({
     ok: false,
     code: jsLines.join("\n"),
     lineMap,
+    ast,
     error: {
       line,
       message,
@@ -729,8 +743,6 @@ export function compile(source, ir) {
       suggestion: suggestion || pickSuggestion(raw ?? "", ir.rules),
     },
   });
-
-  const pad = () => "  ".repeat(blockStack.length);
 
   const getActiveLocalParams = () => {
     const params = new Set();
@@ -886,6 +898,14 @@ export function compile(source, ir) {
         const ifFrame = blockStack.pop();
         emit(`${pad()}} else {`, srcLine);
         blockStack.push({ kind: "ELSE", indent: ifFrame.indent });
+        ast.push({
+          line: srcLine,
+          raw: trimmed,
+          ruleId: rule.id ?? null,
+          action: rule.action,
+          pattern: matched.pattern,
+          slots: { ...slots },
+        });
         return null;
       }
 
@@ -906,6 +926,14 @@ export function compile(source, ir) {
       }
       blockStack[blockStack.length - 1] = { kind: "ELSE" };
       emit(`${"  ".repeat(blockStack.length - 1)}} else {`, srcLine);
+      ast.push({
+        line: srcLine,
+        raw: trimmed,
+        ruleId: rule.id ?? null,
+        action: rule.action,
+        pattern: matched.pattern,
+        slots: { ...slots },
+      });
       return null;
     }
 
@@ -915,13 +943,31 @@ export function compile(source, ir) {
     }
 
     const localParams = getActiveLocalParams();
-    const expr = (val) => transformExpression(val ?? "", opReplacements, declaredVars, localParams, quotePair);
+    const transformedExprs = [];
+    const expr = (val) => {
+      const raw = val ?? "";
+      const out = transformExpression(raw, opReplacements, declaredVars, localParams, quotePair);
+      if (out && out !== String(raw).trim()) {
+        transformedExprs.push(out);
+      }
+      return out;
+    };
     const valOrLit = (val) => compileValueOrLiteral(val, expr, declaredVars, localParams);
     const strOrVar = (val, fallback = "null") => compileStringOrVar(val, expr, declaredVars, localParams, fallback);
 
     const pushBlock = (kind, extra = {}) => {
       blockStack.push(blockStyle === "indent" ? { kind, indent, ...extra } : { kind, ...extra });
     };
+
+    const astEntry = {
+      line: srcLine,
+      raw: trimmed,
+      ruleId: rule.id ?? null,
+      action: rule.action,
+      pattern: matched.pattern,
+      slots: { ...slots },
+    };
+    ast.push(astEntry);
 
     switch (rule.action) {
       case "PRINT": {
@@ -1395,6 +1441,10 @@ export function compile(source, ir) {
         return fail(srcLine, `Unsupported action "${rule.action}" on line ${srcLine}.`, trimmed);
     }
 
+    if (transformedExprs.length > 0) {
+      astEntry.transformedExprs = transformedExprs;
+    }
+
     return null;
   };
 
@@ -1462,6 +1512,7 @@ export function compile(source, ir) {
       "__data",
       "__audio",
       "__rules",
+      "__trace",
       "Math",
       `"use strict";\nlet __line = 1;\nlet __pipe = null;\n${code}`
     );
@@ -1470,6 +1521,7 @@ export function compile(source, ir) {
       ok: false,
       code,
       lineMap,
+      ast,
       error: {
         line: lines.length || 1,
         message: `Generated JavaScript had a syntax issue: ${err.message}`,
@@ -1483,6 +1535,27 @@ export function compile(source, ir) {
     ok: true,
     code,
     lineMap,
+    ast,
     error: null,
   };
+}
+
+/**
+ * Compile a single interactive REPL line with pre-registered known variable names
+ * so references to previously assigned variables resolve to __env["varName"].
+ */
+export function compileReplLine(line, ir, existingVarNames = []) {
+  const trimmed = String(line ?? "").trim();
+  if (!trimmed) {
+    return {
+      ok: true,
+      code: "",
+      lineMap: {},
+      ast: [],
+      error: null,
+    };
+  }
+  return compile(trimmed, ir, {
+    knownVars: Array.isArray(existingVarNames) ? existingVarNames : [],
+  });
 }

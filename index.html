@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="soft-dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -67,6 +67,16 @@
       <div id="engine-native-badge" class="engine-native-badge" hidden>
         <span class="engine-native-dot" aria-hidden="true"></span>
         <span>Native Mode — Direct AI Connection</span>
+      </div>
+
+      <!-- Phase 9: Workspace Theme Selector -->
+      <div class="theme-selector-wrap">
+        <span class="engine-label">Appearance Theme</span>
+        <div id="theme-selector" class="theme-selector" role="radiogroup" aria-label="Choose color theme">
+          <button type="button" role="radio" class="theme-opt-btn" data-theme-option="soft-dark" aria-checked="true">Soft Dark</button>
+          <button type="button" role="radio" class="theme-opt-btn" data-theme-option="vs-dark-plus" aria-checked="false">VS Dark+</button>
+          <button type="button" role="radio" class="theme-opt-btn" data-theme-option="hc-light" aria-checked="false">HC Light</button>
+        </div>
       </div>
 
       <!-- Phase 8: Top Active Brain Selector -->
@@ -325,6 +335,12 @@
           <path d="M19 6l-1 14H6L5 6"/>
         </svg>
       </button>
+
+      <!-- Phase 9: Dual-Mode Workspace Switcher -->
+      <div class="mode-switcher" id="mode-switcher" role="group" aria-label="Workspace mode">
+        <button type="button" class="mode-btn" id="mode-simple-btn" data-workspace-mode="simple" aria-pressed="true" title="Simple Studio Mode (Ctrl+Alt+P)">Simple</button>
+        <button type="button" class="mode-btn" id="mode-pro-btn" data-workspace-mode="pro" aria-pressed="false" title="Pro IDE Mode (Ctrl+Alt+P)">Pro IDE</button>
+      </div>
     </div>
 
     <div class="topbar-right">
@@ -336,6 +352,14 @@
       </span>
 
       <span id="status-pill" class="status-pill" data-state="ready" role="status" aria-live="polite">Ready</span>
+
+      <!-- Phase 9: Command Palette trigger (accessible on desktop & mobile) -->
+      <button type="button" id="cmd-palette-btn" class="icon-btn" title="Command Palette (Ctrl+Shift+P)" aria-label="Open Command Palette">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7"/>
+          <path d="M21 21l-4.3-4.3"/>
+        </svg>
+      </button>
 
       <!-- Save / Export Dropdown -->
       <div class="dropdown-wrap" id="save-export-wrap">
@@ -811,6 +835,9 @@
       </div>
     </section>
   </main>
+
+  <!-- Phase 9: Pro IDE Workbench Shell (mounted by src/ui/pro-ide.js) -->
+  <section id="pro-ide-shell" class="pro-ide-shell" hidden aria-label="Pro IDE Workspace"></section>
 
   <!-- Phase 6: Non-blocking Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>
