@@ -245,13 +245,14 @@ dialog::backdrop {
 /* ==================== Top Bar (56px) ==================== */
 .topbar {
   height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px));
-  padding: env(safe-area-inset-top, 0px) calc(16px + env(safe-area-inset-right, 0px)) 0 calc(16px + env(safe-area-inset-left, 0px));
+  padding: env(safe-area-inset-top, 0px) calc(12px + env(safe-area-inset-right, 0px)) 0 calc(12px + env(safe-area-inset-left, 0px));
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border-subtle);
+  overflow: hidden;
 }
 
 .topbar-left,
@@ -259,8 +260,13 @@ dialog::backdrop {
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   min-width: 0;
+}
+
+.topbar-center,
+.topbar-right {
+  flex-shrink: 0;
 }
 
 .brand-btn {
@@ -3062,9 +3068,40 @@ dialog::backdrop {
   }
 }
 
-/* ==================== Responsive (<960px) ==================== */
-@media (max-width: 1180px) {
+/* ==================== Responsive (<1480px / <1360px / <1180px / <960px) ==================== */
+@media (max-width: 1480px) {
   .save-indicator {
+    display: none;
+  }
+
+  .lang-name-pill {
+    width: clamp(92px, 10vw, 136px);
+  }
+
+  .preset-select {
+    max-width: 138px;
+  }
+}
+
+@media (max-width: 1360px) {
+  .kbd-hint,
+  .ai-kbd-hint {
+    display: none;
+  }
+
+  .lang-name-pill {
+    width: 108px;
+  }
+
+  .topbar-action-btn,
+  .ai-architect-topbar-btn {
+    padding: 5px 8px;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .status-pill {
     display: none;
   }
 }
