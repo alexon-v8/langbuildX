@@ -8,7 +8,7 @@
 
 import { VALID_ACTIONS, VALID_OPERATORS, cloneIR, validateIR } from "./ir-schema.js";
 import { compile } from "./compiler.js";
-import { runInSandbox } from "./sandbox.js";
+import { runInSandboxAsync } from "./sandbox.js";
 import { normalizeBaseUrl } from "./ai-connector.js";
 import { aiFetch } from "./platform.js";
 
@@ -546,7 +546,7 @@ export async function runArchitectAgent({ prompt, currentIR, engineConfig, signa
         message: `Running sample program and ${tests.length} test(s)…`,
       });
 
-      sampleRun = runInSandbox(compiledSample.code);
+      sampleRun = await runInSandboxAsync(compiledSample.code);
       if (!sampleRun.ok) {
         const err = sampleRun.error;
         issues.push(
@@ -564,7 +564,7 @@ export async function runArchitectAgent({ prompt, currentIR, engineConfig, signa
           continue;
         }
 
-        const testRun = runInSandbox(compiledTest.code);
+        const testRun = await runInSandboxAsync(compiledTest.code);
         if (!testRun.ok) {
           const err = testRun.error;
           const msg = `Runtime error on line ${err?.line ?? "?"}: ${err?.message ?? "Unknown error"}`;

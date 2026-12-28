@@ -3062,3 +3062,145 @@ dialog::backdrop {
     max-height: 70%;
   }
 }
+
+/* ==================== Phase 6: JS-Macro Trust Banner ==================== */
+.js-macro-trust-banner {
+  margin: 10px 16px 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-card);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: var(--accent-amber-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.js-macro-trust-banner[hidden] {
+  display: none;
+}
+
+.js-macro-trust-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.js-macro-trust-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent-amber);
+}
+
+.js-macro-trust-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.js-macro-trust-desc code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.js-macro-trust-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 84px;
+  overflow-y: auto;
+}
+
+.js-macro-trust-item {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-primary);
+  background: rgba(15, 17, 21, 0.45);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 3px 8px;
+  word-break: break-word;
+}
+
+.js-macro-trust-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.js-macro-trust-btn {
+  padding: 6px 12px;
+  border-radius: var(--radius-ctrl);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  background: var(--accent-amber);
+  color: #1a1203;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.js-macro-trust-btn:hover {
+  filter: brightness(1.06);
+}
+
+/* ==================== Phase 6: Toast Notifications ==================== */
+.toast-container {
+  position: fixed;
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+  max-width: min(360px, calc(100vw - 32px));
+}
+
+.toast {
+  pointer-events: auto;
+  padding: 9px 14px;
+  border-radius: var(--radius-ctrl);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.4;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.toast[data-kind="success"] {
+  border-color: rgba(74, 222, 128, 0.4);
+  background: #14221a;
+  color: #bbf7d0;
+}
+
+.toast[data-kind="error"] {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: #271718;
+  color: #fecaca;
+}
+
+.toast[data-kind="warn"] {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: #261f12;
+  color: #fde68a;
+}
+
+.toast.is-leaving {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    transition: none;
+  }
+}
+

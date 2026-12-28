@@ -204,6 +204,16 @@ export async function openFile(extFilter = { name: "JSON", extensions: ["json"] 
   });
 }
 
+let requestCounter = 0;
+
+function createRequestId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  requestCounter += 1;
+  return `req_${Date.now()}_${requestCounter}`;
+}
+
 /**
  * Perform an HTTP request for AI endpoints.
  * In Tauri native mode, routes through Rust reqwest command to bypass WebView CORS.
@@ -223,17 +233,22 @@ export async function aiFetch(url, options = {}) {
     throw createAbortError();
   }
 
+  const requestId = createRequestId();
   const reqPromise = invoke("ai_http_request", {
     url,
     method: options.method || "GET",
     headers: normalizeHeaders(options.headers),
     body: typeof options.body === "string" ? options.body : null,
+    requestId,
   });
 
   let onAbort = null;
   const raw = signal
     ? await new Promise((resolve, reject) => {
-        onAbort = () => reject(createAbortError());
+        onAbort = () => {
+          invoke("cancel_ai_request", { requestId }).catch(() => {});
+          reject(createAbortError());
+        };
         signal.addEventListener("abort", onAbort, { once: true });
         reqPromise.then(resolve, reject);
       }).finally(() => {
@@ -280,14 +295,68 @@ export async function checkLocalServer(url) {
 }
 
 /**
- * Launch a local llama-server process (Tauri desktop only).
- * @param {string[]} args
- * @returns {Promise<any>}
+ * Listen for .lbx / .langpack.json files opened via OS file associations or CLI args.
+ * In Tauri mode, subscribes to "open-langpack-file" and drains any pending cold-start file.
+ * In browser mode, returns a no-op cleanup function.
+ * @param {(file: { name: string, path: string, content: string }) => void} callback
+ * @returns {() => void}
  */
-export async function launchLlamaServer(args) {
-  const invoke = isNative && platform === "desktop" ? getInvoke() : null;
-  if (invoke) {
-    return invoke("launch_llama_server", { args });
+export function listenOpenLangpack(callback) {
+  if (!isNative || typeof callback !== "function") {
+    return () => {};
   }
-  throw new Error("Launching local binaries is only supported in the desktop app.");
+
+  let disposed = false;
+  /** @type {(() => void) | null} */
+  let unlistenFn = null;
+
+  const deliver = (payload) => {
+    if (disposed || !payload || typeof payload.content !== "string") return;
+    callback({
+      name: typeof payload.name === "string" ? payload.name : "",
+      path: typeof payload.path === "string" ? payload.path : "",
+      content: payload.content,
+    });
+  };
+
+  const listen = typeof window !== "undefined" ? window.__TAURI__?.event?.listen : null;
+  if (typeof listen === "function") {
+    Promise.resolve(listen("open-langpack-file", (event) => deliver(event?.payload)))
+      .then((unlisten) => {
+        if (disposed) {
+          if (typeof unlisten === "function") unlisten();
+        } else if (typeof unlisten === "function") {
+          unlistenFn = unlisten;
+        }
+      })
+      .catch(() => {});
+  }
+
+  const invoke = getInvoke();
+  if (invoke) {
+    invoke("take_pending_open_file")
+      .then((pending) => {
+        if (pending) deliver(pending);
+      })
+      .catch(() => {});
+  }
+
+  return () => {
+    disposed = true;
+    if (unlistenFn) {
+      unlistenFn();
+      unlistenFn = null;
+    }
+  };
+}
+
+/**
+ * Launch a local llama-server process (disabled until the managed runtime in Phase 8).
+ * @param {string[]} _args
+ * @returns {Promise<never>}
+ */
+export async function launchLlamaServer(_args) {
+  throw new Error(
+    "Managed local llama-server runtime is not yet available (arriving in Phase 8)."
+  );
 }

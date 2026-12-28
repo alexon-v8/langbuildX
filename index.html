@@ -214,8 +214,8 @@
     </div>
   </dialog>
 
-  <!-- Hidden file input for .langpack.json import -->
-  <input type="file" id="import-langpack-input" accept=".json,.langpack.json" hidden>
+  <!-- Hidden file input for .langpack.json / .lbx import -->
+  <input type="file" id="import-langpack-input" accept=".json,.langpack.json,.lbx" hidden>
 
   <!-- Top Bar (56px) -->
   <header class="topbar">
@@ -617,6 +617,21 @@
         </div>
       </div>
 
+      <!-- Phase 6: JS-Macro Trust Confirmation Banner -->
+      <div id="js-macro-trust-banner" class="js-macro-trust-banner" role="alert" hidden>
+        <div class="js-macro-trust-head">
+          <span class="js-macro-trust-title">This language pack contains custom JavaScript macros</span>
+        </div>
+        <p id="js-macro-trust-desc" class="js-macro-trust-desc">
+          Macros with <code>expandMode: "js"</code> can run custom code when compiling. Review before running.
+        </p>
+        <div id="js-macro-trust-list" class="js-macro-trust-list"></div>
+        <div class="js-macro-trust-actions">
+          <button type="button" id="js-macro-trust-btn" class="js-macro-trust-btn">Trust &amp; Enable</button>
+          <button type="button" id="js-macro-strip-btn" class="secondary-btn">Strip JS Macros</button>
+        </div>
+      </div>
+
       <div class="pane-body result-body" id="result-body" data-mode="both">
         <div id="error-card-container"></div>
 
@@ -645,6 +660,9 @@
       </div>
     </section>
   </main>
+
+  <!-- Phase 6: Non-blocking Toast Notifications -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>
 
   <script type="module" src="src/app.js"></script>
 </body>

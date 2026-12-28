@@ -168,6 +168,103 @@ ${compiledCode}
   };
 }
 
+let workerRequestSeq = 0;
+
+/**
+ * Execute compiled JavaScript asynchronously inside a dedicated Web Worker
+ * with a hard timeout (calls worker.terminate() on hang).
+ * Automatically falls back to synchronous runInSandbox() when Worker is unavailable (e.g. Node CLI).
+ */
+export function runInSandboxAsync(compiledCode, options = {}) {
+  const maxSteps = Number.isFinite(options.maxSteps) ? options.maxSteps : MAX_STEPS;
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 3000;
+
+  if (typeof Worker === "undefined") {
+    return Promise.resolve(runInSandbox(compiledCode, { maxSteps }));
+  }
+
+  return new Promise((resolve) => {
+    const id = ++workerRequestSeq;
+    let settled = false;
+    let timerId = null;
+    let worker = null;
+
+    const cleanup = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      if (worker) {
+        try {
+          worker.terminate();
+        } catch {
+          // Ignore termination errors during cleanup.
+        }
+        worker = null;
+      }
+    };
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    try {
+      worker = new Worker(new URL("./sandbox-worker.js", import.meta.url), { type: "module" });
+    } catch (err) {
+      // Fallback to synchronous sandbox if module Worker cannot be created in this environment.
+      finish(runInSandbox(compiledCode, { maxSteps }));
+      return;
+    }
+
+    timerId = setTimeout(() => {
+      finish({
+        ok: false,
+        output: [],
+        commands: [],
+        steps: 0,
+        durationMs: timeoutMs,
+        error: {
+          line: 1,
+          message: `Execution timed out after ${timeoutMs}ms and the sandbox worker was terminated.`,
+          kind: "step_limit",
+        },
+      });
+    }, timeoutMs);
+
+    worker.onmessage = ({ data }) => {
+      if (!data || data.id !== id) return;
+      finish({
+        ok: Boolean(data.ok),
+        output: Array.isArray(data.output) ? data.output : [],
+        commands: Array.isArray(data.commands) ? data.commands : [],
+        steps: Number.isFinite(data.steps) ? data.steps : 0,
+        durationMs: Number.isFinite(data.durationMs) ? data.durationMs : 0,
+        error: data.error ?? null,
+      });
+    };
+
+    worker.onerror = (event) => {
+      finish({
+        ok: false,
+        output: [],
+        commands: [],
+        steps: 0,
+        durationMs: 0,
+        error: {
+          line: 1,
+          message: event?.message || "Sandbox worker encountered an unexpected error.",
+          kind: "runtime",
+        },
+      });
+    };
+
+    worker.postMessage({ id, compiledCode: String(compiledCode ?? ""), maxSteps });
+  });
+}
+
 /**
  * Render captured 2D canvas commands onto a 320x240 HTMLCanvasElement.
  */

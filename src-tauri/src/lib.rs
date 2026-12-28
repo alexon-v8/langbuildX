@@ -1,11 +1,19 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
+use std::future::{poll_fn, Future};
+use std::path::{Path, PathBuf};
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::{Duration, Instant};
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+use tauri::Emitter;
+use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_http::reqwest;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct OpenedFile {
     pub name: String,
     pub path: String,
@@ -18,6 +26,81 @@ pub struct HttpResponseData {
     pub status_text: String,
     pub ok: bool,
     pub body: String,
+}
+
+pub struct HttpState {
+    client: reqwest::Client,
+    check_client: reqwest::Client,
+    in_flight: Arc<Mutex<HashMap<String, tauri::async_runtime::Sender<()>>>>,
+}
+
+impl Default for HttpState {
+    fn default() -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let check_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            client,
+            check_client,
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct PendingOpenFile(Mutex<Option<OpenedFile>>);
+
+struct InFlightGuard {
+    in_flight: Arc<Mutex<HashMap<String, tauri::async_runtime::Sender<()>>>>,
+    request_id: String,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.in_flight.lock() {
+            map.remove(&self.request_id);
+        }
+    }
+}
+
+fn is_supported_langpack_path(path: &Path) -> bool {
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = file_name.to_ascii_lowercase();
+    lower.ends_with(".lbx") || lower.ends_with(".langpack.json")
+}
+
+fn read_langpack_file(path: &Path) -> Option<OpenedFile> {
+    if !is_supported_langpack_path(path) || !path.is_file() {
+        return None;
+    }
+    let content = fs::read_to_string(path).ok()?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+    Some(OpenedFile {
+        name,
+        path: path.to_string_lossy().into_owned(),
+        content,
+    })
+}
+
+#[tauri::command]
+fn take_pending_open_file(
+    state: tauri::State<'_, PendingOpenFile>,
+) -> Result<Option<OpenedFile>, String> {
+    let mut pending = state
+        .0
+        .lock()
+        .map_err(|_| "Pending open-file lock poisoned.".to_string())?;
+    Ok(pending.take())
 }
 
 #[tauri::command]
@@ -94,21 +177,38 @@ async fn open_file_dialog(
 }
 
 #[tauri::command]
+fn cancel_ai_request(
+    request_id: String,
+    state: tauri::State<'_, HttpState>,
+) -> Result<bool, String> {
+    let sender = {
+        let mut map = state
+            .in_flight
+            .lock()
+            .map_err(|_| "HTTP cancellation registry lock poisoned.".to_string())?;
+        map.remove(&request_id)
+    };
+    if let Some(tx) = sender {
+        let _ = tx.try_send(());
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
 async fn ai_http_request(
     url: String,
     method: String,
     headers: Option<HashMap<String, String>>,
     body: Option<String>,
+    request_id: Option<String>,
+    state: tauri::State<'_, HttpState>,
 ) -> Result<HttpResponseData, String> {
     let parsed_method = reqwest::Method::from_bytes(method.trim().to_uppercase().as_bytes())
         .map_err(|e| format!("Invalid HTTP method '{method}': {e}"))?;
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
-
-    let mut request = client.request(parsed_method, &url);
+    let mut request = state.client.request(parsed_method, &url);
 
     if let Some(hdrs) = headers {
         for (key, value) in hdrs {
@@ -120,37 +220,68 @@ async fn ai_http_request(
         request = request.body(payload);
     }
 
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("Network request failed: {e}"))?;
+    let send_and_read = async move {
+        let response = request
+            .send()
+            .await
+            .map_err(|e| format!("Network request failed: {e}"))?;
 
-    let status = response.status();
-    let status_code = status.as_u16();
-    let status_text = status.canonical_reason().unwrap_or("").to_string();
-    let ok = status.is_success();
-    let response_body = response
-        .text()
-        .await
-        .map_err(|e| format!("Failed to read response body: {e}"))?;
+        let status = response.status();
+        let status_code = status.as_u16();
+        let status_text = status.canonical_reason().unwrap_or("").to_string();
+        let ok = status.is_success();
+        let response_body = response
+            .text()
+            .await
+            .map_err(|e| format!("Failed to read response body: {e}"))?;
 
-    Ok(HttpResponseData {
-        status: status_code,
-        status_text,
-        ok,
-        body: response_body,
-    })
+        Ok(HttpResponseData {
+            status: status_code,
+            status_text,
+            ok,
+            body: response_body,
+        })
+    };
+
+    if let Some(id) = request_id.filter(|s| !s.is_empty()) {
+        let (tx, mut rx) = tauri::async_runtime::channel::<()>(1);
+        {
+            let mut map = state
+                .in_flight
+                .lock()
+                .map_err(|_| "HTTP cancellation registry lock poisoned.".to_string())?;
+            map.insert(id.clone(), tx);
+        }
+        let _guard = InFlightGuard {
+            in_flight: Arc::clone(&state.in_flight),
+            request_id: id,
+        };
+
+        let mut req_fut = pin!(send_and_read);
+        let mut cancel_fut = pin!(async {
+            let _ = rx.recv().await;
+        });
+
+        poll_fn(|cx| {
+            if let Poll::Ready(()) = cancel_fut.as_mut().poll(cx) {
+                return Poll::Ready(Err("Request cancelled.".to_string()));
+            }
+            req_fut.as_mut().poll(cx)
+        })
+        .await
+    } else {
+        send_and_read.await
+    }
 }
 
 #[tauri::command]
-async fn check_local_server(url: String) -> Result<u64, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
-
+async fn check_local_server(
+    url: String,
+    state: tauri::State<'_, HttpState>,
+) -> Result<u64, String> {
     let start = Instant::now();
-    client
+    state
+        .check_client
         .get(&url)
         .send()
         .await
@@ -159,44 +290,59 @@ async fn check_local_server(url: String) -> Result<u64, String> {
     Ok(start.elapsed().as_millis() as u64)
 }
 
-#[cfg(desktop)]
-#[tauri::command]
-fn launch_llama_server(args: Vec<String>) -> Result<u32, String> {
-    let child = std::process::Command::new("llama-server")
-        .args(&args)
-        .spawn()
-        .map_err(|e| format!("Failed to launch llama-server: {e}"))?;
-
-    Ok(child.id())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
+        .manage(HttpState::default())
+        .manage(PendingOpenFile::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_http::init());
+        .plugin(tauri_plugin_http::init())
+        .setup(|app| {
+            let mut initial_file: Option<OpenedFile> = None;
+            for arg in std::env::args_os().skip(1) {
+                let path = PathBuf::from(arg);
+                if let Some(opened) = read_langpack_file(&path) {
+                    initial_file = Some(opened);
+                    break;
+                }
+            }
+            if let Some(opened) = initial_file {
+                if let Some(pending) = app.try_state::<PendingOpenFile>() {
+                    if let Ok(mut guard) = pending.0.lock() {
+                        *guard = Some(opened);
+                    }
+                }
+            }
+            Ok(())
+        });
 
     #[cfg(desktop)]
-    let builder = builder
-        .plugin(tauri_plugin_shell::init())
+    let builder = builder.plugin(tauri_plugin_shell::init());
+
+    let app = builder
         .invoke_handler(tauri::generate_handler![
             save_file_dialog,
             open_file_dialog,
             ai_http_request,
+            cancel_ai_request,
             check_local_server,
-            launch_llama_server,
-        ]);
+            take_pending_open_file,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building langbuildX");
 
-    #[cfg(not(desktop))]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        save_file_dialog,
-        open_file_dialog,
-        ai_http_request,
-        check_local_server,
-    ]);
-
-    builder
-        .run(tauri::generate_context!())
-        .expect("error while running langbuildX");
+    app.run(|_app_handle, _event| {
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+        if let tauri::RunEvent::Opened { urls } = _event {
+            for url in urls {
+                if let Ok(path) = url.to_file_path() {
+                    if let Some(opened) = read_langpack_file(&path) {
+                        let _ = _app_handle.emit("open-langpack-file", opened);
+                        break;
+                    }
+                }
+            }
+        }
+    });
 }

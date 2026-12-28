@@ -162,9 +162,18 @@ export function createDebouncedSaver(saveFn, delayMs = 300) {
 }
 
 /**
- * Builds a langpack JSON envelope and triggers a browser download.
+ * Returns rules in an IR that use direct JS macro expansion (expandMode: "js").
  */
-export function exportLangpack(ir, sampleCode) {
+export function hasJsMacros(ir) {
+  if (!ir || !Array.isArray(ir.rules)) return [];
+  return ir.rules.filter((rule) => rule && rule.action === "MACRO" && rule.expandMode === "js");
+}
+
+/**
+ * Builds a langpack JSON envelope and saves it via platform saveFile().
+ * Returns { saved, path, cancelled, error }.
+ */
+export async function exportLangpack(ir, sampleCode) {
   const clonedIR = cloneIR(ir);
   const envelope = {
     format: "langbuildx-langpack",
@@ -177,8 +186,25 @@ export function exportLangpack(ir, sampleCode) {
 
   const filename = `${slugifyName(clonedIR?.meta?.name)}.langpack.json`;
   const jsonText = JSON.stringify(envelope, null, 2);
-  void saveFile(filename, jsonText, { name: "langbuildX Language Pack", extensions: ["json"] });
-  return envelope;
+  try {
+    const result = await saveFile(filename, jsonText, {
+      name: "langbuildX Language Pack",
+      extensions: ["lbx", "json"],
+    });
+    return {
+      saved: Boolean(result?.saved),
+      path: result?.path ?? null,
+      cancelled: Boolean(result?.cancelled),
+      error: null,
+    };
+  } catch (err) {
+    return {
+      saved: false,
+      path: null,
+      cancelled: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 /**
@@ -658,7 +684,7 @@ export function buildStandaloneHTML({ ir, code, compiledJs }) {
             "navigator",
             "location",
             "Function",
-            '"use strict";\\n' + COMPILED_JS
+            '"use strict";\\nlet __line = 1;\\n' + COMPILED_JS
           );
           runner(
             __print,
@@ -705,11 +731,29 @@ export function buildStandaloneHTML({ ir, code, compiledJs }) {
 }
 
 /**
- * Generates a standalone offline HTML5 runner and triggers a browser Blob download.
+ * Generates a standalone offline HTML5 runner and saves it via platform saveFile().
+ * Returns { saved, path, cancelled, error }.
  */
-export function exportStandaloneHTML(payload) {
+export async function exportStandaloneHTML(payload) {
   const html = buildStandaloneHTML(payload);
   const filename = `${slugifyName(payload?.ir?.meta?.name)}-app.html`;
-  void saveFile(filename, html, { name: "HTML Application", extensions: ["html"] });
-  return html;
+  try {
+    const result = await saveFile(filename, html, {
+      name: "HTML Application",
+      extensions: ["html"],
+    });
+    return {
+      saved: Boolean(result?.saved),
+      path: result?.path ?? null,
+      cancelled: Boolean(result?.cancelled),
+      error: null,
+    };
+  } catch (err) {
+    return {
+      saved: false,
+      path: null,
+      cancelled: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }

@@ -74,51 +74,146 @@ function looksLikeJsMacroTemplate(template) {
 }
 
 /**
- * Compile a rule pattern like "set {name} to {expr}" into a Unicode-aware RegExp
- * plus the ordered list of slot names.
+ * Parse a rule pattern like "circle {x} {y} {r} {color}" into an alternating
+ * list of literal and slot tokens.
  */
-function compileRulePattern(pattern, caseSensitive) {
-  const slotNames = [];
-  let regexStr = "^";
-  let lastIndex = 0;
+function tokenizeRulePattern(pattern) {
+  const tokens = [];
   const slotRe = new RegExp(SLOT_PATTERN_SOURCE, "g");
+  let lastIndex = 0;
   let match;
 
-  // Determine how many slots follow each slot so trailing expression slots are greedy
-  const matches = [];
   while ((match = slotRe.exec(pattern)) !== null) {
-    matches.push({ name: match[1], index: match.index, end: match.index + match[0].length });
+    if (match.index > lastIndex) {
+      tokens.push({ type: "literal", text: pattern.slice(lastIndex, match.index) });
+    }
+    tokens.push({ type: "slot", name: match[1] });
+    lastIndex = match.index + match[0].length;
   }
 
-  matches.forEach((m, i) => {
-    const literal = pattern.slice(lastIndex, m.index);
-    if (literal) {
-      // Collapse literal whitespace into flexible \s+
-      regexStr += escapeRegExp(literal).replace(/\s+/g, "\\s+");
-    }
-    slotNames.push(m.name);
+  if (lastIndex < pattern.length) {
+    tokens.push({ type: "literal", text: pattern.slice(lastIndex) });
+  }
 
-    const isLast = i === matches.length - 1;
-    const isNameSlot = m.name === "name";
+  return tokens;
+}
+
+/**
+ * Compile a literal segment to a sticky Unicode RegExp (collapsing whitespace to \s+).
+ */
+function compileLiteralRegex(literal, caseSensitive) {
+  const source = escapeRegExp(literal).replace(/\s+/g, "\\s+");
+  return new RegExp(source, caseSensitive ? "uy" : "iuy");
+}
+
+const IDENT_STICKY_RE = /[\p{L}\p{M}_][\p{L}\p{M}\p{N}_]*/uy;
+
+/**
+ * Match a trimmed line against a rule pattern using balanced-delimiter scanning
+ * for (...), [...], {...}, and quoted string literals ("...", '...').
+ * Returns a slots object { [slotName]: string } on match, or null on mismatch.
+ */
+export function matchPatternBalanced(line, pattern, caseSensitive = false) {
+  if (typeof line !== "string" || typeof pattern !== "string") return null;
+  const trimmed = line.trim();
+  const tokens = tokenizeRulePattern(pattern.trim());
+  if (tokens.length === 0) return trimmed.length === 0 ? {} : null;
+
+  const prepared = tokens.map((tok) =>
+    tok.type === "literal"
+      ? { type: "literal", text: tok.text, regex: compileLiteralRegex(tok.text, caseSensitive) }
+      : tok
+  );
+
+  const matchFrom = (ti, pos) => {
+    if (ti === prepared.length) {
+      return pos === trimmed.length ? {} : null;
+    }
+
+    const tok = prepared[ti];
+
+    if (tok.type === "literal") {
+      tok.regex.lastIndex = pos;
+      const m = tok.regex.exec(trimmed);
+      if (!m) return null;
+      return matchFrom(ti + 1, pos + m[0].length);
+    }
+
+    // Slot token
+    const isLast = ti === prepared.length - 1;
+    const isNameSlot = tok.name === "name";
+
     if (isNameSlot) {
-      // Variable identifier (supports Unicode letters, marks, numbers, underscores)
-      regexStr += "([\\p{L}\\p{M}_][\\p{L}\\p{M}\\p{N}_]*)";
-    } else if (isLast) {
-      regexStr += "(.+)";
-    } else {
-      regexStr += "(.+?)";
+      IDENT_STICKY_RE.lastIndex = pos;
+      const m = IDENT_STICKY_RE.exec(trimmed);
+      if (!m) return null;
+      const rest = matchFrom(ti + 1, pos + m[0].length);
+      if (!rest) return null;
+      return { [tok.name]: m[0].trim(), ...rest };
     }
-    lastIndex = m.end;
-  });
 
-  const tail = pattern.slice(lastIndex);
-  if (tail) {
-    regexStr += escapeRegExp(tail).replace(/\s+/g, "\\s+");
-  }
+    if (isLast) {
+      const value = trimmed.slice(pos).trim();
+      if (!value) return null;
+      return { [tok.name]: value };
+    }
 
-  regexStr += "$";
-  const flags = caseSensitive ? "u" : "iu";
-  return { regex: new RegExp(regexStr, flags), slotNames };
+    // Walk forward tracking balanced delimiters and string literals.
+    const nextTok = prepared[ti + 1];
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let braceDepth = 0;
+    let inQuote = null;
+
+    for (let i = pos; i < trimmed.length; i++) {
+      if (i > pos && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && !inQuote) {
+        let canTry = true;
+        if (nextTok && nextTok.type === "literal") {
+          nextTok.regex.lastIndex = i;
+          canTry = nextTok.regex.test(trimmed);
+        }
+        if (canTry) {
+          const candidate = trimmed.slice(pos, i).trim();
+          if (candidate.length > 0) {
+            const rest = matchFrom(ti + 1, i);
+            if (rest) {
+              return { [tok.name]: candidate, ...rest };
+            }
+          }
+        }
+      }
+
+      const ch = trimmed[i];
+      if (inQuote) {
+        if (ch === "\\" && i + 1 < trimmed.length) {
+          i += 1;
+        } else if (ch === inQuote) {
+          inQuote = null;
+        }
+        continue;
+      }
+
+      if (ch === '"' || ch === "'") {
+        inQuote = ch;
+      } else if (ch === "(") {
+        parenDepth += 1;
+      } else if (ch === ")" && parenDepth > 0) {
+        parenDepth -= 1;
+      } else if (ch === "[") {
+        bracketDepth += 1;
+      } else if (ch === "]" && bracketDepth > 0) {
+        bracketDepth -= 1;
+      } else if (ch === "{") {
+        braceDepth += 1;
+      } else if (ch === "}" && braceDepth > 0) {
+        braceDepth -= 1;
+      }
+    }
+
+    return null;
+  };
+
+  return matchFrom(0, 0);
 }
 
 /**
@@ -204,59 +299,49 @@ function buildOperatorReplacements(operators, caseSensitive) {
 }
 
 /**
- * Map any Unicode identifier to a safe JS identifier, while keeping valid ASCII
- * identifiers unchanged for clean, readable generated JS.
- */
-function createIdentifierMapper() {
-  const map = new Map();
-  let counter = 0;
-
-  return {
-    getOrCreate(name) {
-      if (map.has(name)) return map.get(name);
-      const isSimpleAscii = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name);
-      const safe = isSimpleAscii ? name : `__u_${counter++}`;
-      map.set(name, safe);
-      return safe;
-    },
-    has(name) {
-      return map.has(name);
-    },
-    getEntries() {
-      return [...map.entries()];
-    },
-  };
-}
-
-/**
  * Transform an expression string:
  * 1. Keep string literals completely untouched.
- * 2. Replace custom operators using Unicode boundary lookarounds (`u` flag).
- * 3. Replace any previously declared Unicode variable names with their safe JS aliases.
+ * 2. Replace all declared variable references (both ASCII and Unicode) with
+ *    __env["varName"] using Unicode boundary lookarounds (including \. in the
+ *    prefix lookbehind so property accesses like obj.score are not rewritten).
+ *    Uses temporary private-use placeholders so custom operator replacement
+ *    never corrupts quoted variable keys inside __env["..."].
+ * 3. Replace custom operators using Unicode boundary lookarounds (`u` flag).
  */
-function transformExpression(rawExpr, opReplacements, idMapper) {
+function transformExpression(rawExpr, opReplacements, declaredVars) {
   const segments = splitStringLiterals(rawExpr.trim());
 
-  // Precompute Unicode identifier replacement regexes (longest first)
-  const unicodeVars = idMapper
-    .getEntries()
-    .filter(([orig, safe]) => orig !== safe)
-    .sort((a, b) => b[0].length - a[0].length);
+  // Precompute declared variable names (longest first)
+  const varNames = [...declaredVars].sort((a, b) => b.length - a.length);
+  const placeholders = [];
 
   return segments
     .map((seg) => {
       if (seg.isString) return seg.text;
       let text = seg.text;
 
-      // Replace Unicode variable names first (with Unicode boundaries)
-      for (const [orig, safe] of unicodeVars) {
-        const re = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}_])${escapeRegExp(orig)}(?![\\p{L}\\p{M}\\p{N}_])`, "gu");
-        text = text.replace(re, safe);
+      // Step 1: Isolate declared variable references with private-use placeholders
+      for (const orig of varNames) {
+        const re = new RegExp(
+          `(?<![\\p{L}\\p{M}\\p{N}_\\.])${escapeRegExp(orig)}(?![\\p{L}\\p{M}\\p{N}_])`,
+          "gu"
+        );
+        if (re.test(text)) {
+          const token = `\uE000${placeholders.length}\uE001`;
+          placeholders.push({ token, target: `__env[${JSON.stringify(orig)}]` });
+          re.lastIndex = 0;
+          text = text.replace(re, token);
+        }
       }
 
-      // Replace custom operators with canonical JS operators
+      // Step 2: Replace custom operators with canonical JS operators
       for (const entry of opReplacements) {
         text = text.replace(entry.regex, ` ${entry.jsOp} `);
+      }
+
+      // Step 3: Restore __env["..."] references
+      for (const { token, target } of placeholders) {
+        text = text.replaceAll(token, target);
       }
 
       // Collapse double whitespace introduced by operator padding while keeping single spaces
@@ -345,11 +430,10 @@ export function compile(source, ir) {
     .filter((r) => r && r.action && r.pattern)
     .map((rule) => ({
       rule,
-      ...compileRulePattern(rule.pattern.trim(), caseSensitive),
+      pattern: rule.pattern.trim(),
     }));
 
   const opReplacements = buildOperatorReplacements(ir.operators, caseSensitive);
-  const idMapper = createIdentifierMapper();
   const declaredVars = new Set();
 
   const endKeywordRegex =
@@ -367,6 +451,11 @@ export function compile(source, ir) {
       lineMap[jsLines.length] = srcLine;
     }
   };
+
+  // Emit scoped program environment once at top of generated JS so variables
+  // assigned inside IF/ELSE/REPEAT_N/WHILE blocks remain accessible afterward
+  // without collisions with JS reserved words or prototype properties.
+  emit("const __env = Object.create(null);");
 
   // Block stack entries:
   // - indent mode: { kind: "IF" | "ELSE" | "REPEAT_N" | "WHILE", indent: number }
@@ -421,15 +510,11 @@ export function compile(source, ir) {
       return null;
     }
 
-    // Match line against ordered IR rules
+    // Match line against ordered IR rules using balanced-delimiter scanning
     let matched = null;
     for (const entry of compiledRules) {
-      const m = trimmed.match(entry.regex);
-      if (m) {
-        const slots = {};
-        entry.slotNames.forEach((slotName, idx) => {
-          slots[slotName] = m[idx + 1].trim();
-        });
+      const slots = matchPatternBalanced(trimmed, entry.pattern, caseSensitive);
+      if (slots) {
         matched = { rule: entry.rule, slots };
         break;
       }
@@ -493,7 +578,7 @@ export function compile(source, ir) {
       return null;
     }
 
-    const expr = (val) => transformExpression(val ?? "", opReplacements, idMapper);
+    const expr = (val) => transformExpression(val ?? "", opReplacements, declaredVars);
 
     switch (rule.action) {
       case "PRINT": {
@@ -504,15 +589,10 @@ export function compile(source, ir) {
 
       case "SET_VAR": {
         const rawName = slots.name;
-        const jsName = idMapper.getOrCreate(rawName);
         const rhs = expr(getSlot(slots, "expr", "value"));
+        declaredVars.add(rawName);
         emit(`${pad()}__line = ${srcLine};`, srcLine);
-        if (!declaredVars.has(jsName)) {
-          declaredVars.add(jsName);
-          emit(`${pad()}let ${jsName} = ${rhs};`, srcLine);
-        } else {
-          emit(`${pad()}${jsName} = ${rhs};`, srcLine);
-        }
+        emit(`${pad()}__env[${JSON.stringify(rawName)}] = ${rhs};`, srcLine);
         break;
       }
 

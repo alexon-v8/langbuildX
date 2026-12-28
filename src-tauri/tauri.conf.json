@@ -19,7 +19,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://localhost:* http://127.0.0.1:* https://*; worker-src 'self' blob:; object-src 'none'; base-uri 'self'"
     }
   },
   "bundle": {
@@ -34,7 +34,7 @@
     ],
     "fileAssociations": [
       {
-        "ext": ["langpack.json"],
+        "ext": ["lbx"],
         "name": "langbuildX Language Pack",
         "description": "Custom programming language package for langbuildX",
         "role": "Editor",
