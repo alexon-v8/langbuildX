@@ -1,11 +1,43 @@
 /**
- * langbuildX — Intermediate Representation (IR) Schema, Validator & Starter Presets
+ * langbuildX — Intermediate Representation (IR) Schema v2, Migration, Validator & Starter Presets
  * Strictly zero-dependency ES2022 module.
  */
 
-export const IR_VERSION = "1.0.0";
+export const IR_VERSION = "2.0.0";
+
+export const VALID_PARADIGMS = Object.freeze([
+  "procedural",
+  "story",
+  "pipeline",
+  "music",
+  "rules",
+  "custom",
+]);
+
+export const VALID_CAPABILITIES = Object.freeze([
+  "logic",
+  "canvas",
+  "story",
+  "data",
+  "music",
+  "rules",
+]);
+
+export const VALID_BLOCK_STYLES = Object.freeze([
+  "indent",
+  "end_keyword",
+  "braces",
+  "section_headers",
+]);
+
+export const VALID_SEPARATORS = Object.freeze([
+  "newline",
+  "semicolon",
+  "arrow",
+]);
 
 export const VALID_ACTIONS = Object.freeze([
+  // Existing v1 actions (11)
   "PRINT",
   "SET_VAR",
   "IF",
@@ -17,6 +49,42 @@ export const VALID_ACTIONS = Object.freeze([
   "DRAW_LINE",
   "CLEAR_CANVAS",
   "MACRO",
+  // Logic v2
+  "LIST_NEW",
+  "LIST_PUSH",
+  "FUNC_DEF",
+  "FUNC_CALL",
+  // Canvas v2
+  "DRAW_TEXT",
+  // Story v2
+  "SCENE_DEF",
+  "NARRATION",
+  "CHOICE",
+  "GOTO_SCENE",
+  "SET_FLAG",
+  "IF_FLAG",
+  // Data v2
+  "DATA_LOAD",
+  "DATA_ADD_ROW",
+  "DATA_FILTER",
+  "DATA_SORT",
+  "DATA_AGGREGATE",
+  "RENDER_TABLE",
+  "RENDER_BAR_CHART",
+  // Music v2
+  "SET_TEMPO",
+  "PLAY_NOTE",
+  "PLAY_CHORD",
+  "PLAY_DRUM",
+  "REST",
+  "LOOP_PATTERN",
+  // Rules v2
+  "DEFINE_STATE",
+  "ON_TRIGGER",
+  "EMIT_EVENT",
+  "TRANSITION_STATE",
+  // User-defined custom action
+  "CUSTOM_ACTION",
 ]);
 
 export const VALID_OPERATORS = Object.freeze([
@@ -32,6 +100,49 @@ export const VALID_OPERATORS = Object.freeze([
   "or",
 ]);
 
+const ACTION_DOMAIN = Object.freeze({
+  PRINT: "logic",
+  SET_VAR: "logic",
+  IF: "logic",
+  ELSE: "logic",
+  REPEAT_N: "logic",
+  WHILE: "logic",
+  MACRO: "logic",
+  LIST_NEW: "logic",
+  LIST_PUSH: "logic",
+  FUNC_DEF: "logic",
+  FUNC_CALL: "logic",
+  CUSTOM_ACTION: "logic",
+  DRAW_CIRCLE: "canvas",
+  DRAW_RECT: "canvas",
+  DRAW_LINE: "canvas",
+  CLEAR_CANVAS: "canvas",
+  DRAW_TEXT: "canvas",
+  SCENE_DEF: "story",
+  NARRATION: "story",
+  CHOICE: "story",
+  GOTO_SCENE: "story",
+  SET_FLAG: "story",
+  IF_FLAG: "story",
+  DATA_LOAD: "data",
+  DATA_ADD_ROW: "data",
+  DATA_FILTER: "data",
+  DATA_SORT: "data",
+  DATA_AGGREGATE: "data",
+  RENDER_TABLE: "data",
+  RENDER_BAR_CHART: "data",
+  SET_TEMPO: "music",
+  PLAY_NOTE: "music",
+  PLAY_CHORD: "music",
+  PLAY_DRUM: "music",
+  REST: "music",
+  LOOP_PATTERN: "music",
+  DEFINE_STATE: "rules",
+  ON_TRIGGER: "rules",
+  EMIT_EVENT: "rules",
+  TRANSITION_STATE: "rules",
+});
+
 /**
  * Deep clone helper for IR objects (pure JSON-safe).
  */
@@ -39,8 +150,97 @@ export function cloneIR(ir) {
   return JSON.parse(JSON.stringify(ir));
 }
 
+function inferCapabilities(rules) {
+  const found = new Set();
+  if (Array.isArray(rules)) {
+    for (const rule of rules) {
+      const domain = rule && ACTION_DOMAIN[rule.action];
+      if (domain) found.add(domain);
+    }
+  }
+  if (found.size === 0) return ["logic"];
+  return VALID_CAPABILITIES.filter((cap) => found.has(cap));
+}
+
+function inferParadigm(rules) {
+  if (!Array.isArray(rules) || rules.length === 0) return "procedural";
+  const domains = new Set(rules.map((r) => r && ACTION_DOMAIN[r.action]).filter(Boolean));
+  if (domains.has("story")) return "story";
+  if (domains.has("data")) return "pipeline";
+  if (domains.has("music")) return "music";
+  if (domains.has("rules")) return "rules";
+  return "procedural";
+}
+
 /**
- * Validates an IR object and returns { valid: boolean, errors: string[] }.
+ * Transparently upgrades any v1.0.0 (or partial) IR object to v2.0.0 without
+ * losing existing rules, operators, tests, or metadata.
+ * Always returns a fresh cloned object for plain-object inputs.
+ */
+export function migrateIR(ir) {
+  if (!ir || typeof ir !== "object" || Array.isArray(ir)) {
+    return ir;
+  }
+
+  const next = cloneIR(ir);
+  const meta = next.meta && typeof next.meta === "object" && !Array.isArray(next.meta)
+    ? next.meta
+    : {};
+  next.meta = meta;
+
+  meta.version = IR_VERSION;
+
+  if (meta.paradigm === undefined) {
+    meta.paradigm = inferParadigm(next.rules);
+  }
+
+  const existingSyntax = meta.syntax && typeof meta.syntax === "object" && !Array.isArray(meta.syntax)
+    ? meta.syntax
+    : {};
+
+  const blockStyle = existingSyntax.blockStyle !== undefined
+    ? existingSyntax.blockStyle
+    : meta.blockStyle !== undefined
+      ? meta.blockStyle
+      : "indent";
+
+  const endKeyword = existingSyntax.endKeyword !== undefined
+    ? existingSyntax.endKeyword
+    : meta.endKeyword !== undefined
+      ? meta.endKeyword
+      : "end";
+
+  meta.syntax = {
+    blockStyle,
+    endKeyword,
+    statementSeparator: existingSyntax.statementSeparator !== undefined
+      ? existingSyntax.statementSeparator
+      : "newline",
+    openBlockToken: existingSyntax.openBlockToken !== undefined
+      ? existingSyntax.openBlockToken
+      : "{",
+    closeBlockToken: existingSyntax.closeBlockToken !== undefined
+      ? existingSyntax.closeBlockToken
+      : "}",
+    stringQuotes: existingSyntax.stringQuotes !== undefined
+      ? existingSyntax.stringQuotes
+      : '"',
+  };
+
+  // Keep legacy top-level block fields in sync with meta.syntax
+  meta.blockStyle = meta.syntax.blockStyle;
+  meta.endKeyword = meta.syntax.endKeyword;
+
+  if (next.capabilities === undefined) {
+    next.capabilities = inferCapabilities(next.rules);
+  }
+
+  return next;
+}
+
+/**
+ * Validates an IR object (v1.0.0 or v2.0.0) and returns { valid: boolean, errors: string[] }.
+ * Calls migrateIR() internally so v1.0.0 packs remain 100% valid.
  */
 export function validateIR(ir) {
   const errors = [];
@@ -48,38 +248,72 @@ export function validateIR(ir) {
     return { valid: false, errors: ["IR must be a plain object."] };
   }
 
+  const migrated = migrateIR(ir);
+
   // meta
-  if (!ir.meta || typeof ir.meta !== "object") {
+  if (!ir.meta || typeof ir.meta !== "object" || Array.isArray(ir.meta)) {
     errors.push("Missing required 'meta' object.");
   } else {
-    if (typeof ir.meta.name !== "string" || !ir.meta.name.trim()) {
+    if (typeof migrated.meta.name !== "string" || !migrated.meta.name.trim()) {
       errors.push("'meta.name' must be a non-empty string.");
     }
     if (ir.meta.version !== undefined && typeof ir.meta.version !== "string") {
       errors.push("'meta.version' must be a string.");
     }
-    if (ir.meta.caseSensitive !== undefined && typeof ir.meta.caseSensitive !== "boolean") {
+    if (migrated.meta.caseSensitive !== undefined && typeof migrated.meta.caseSensitive !== "boolean") {
       errors.push("'meta.caseSensitive' must be a boolean.");
     }
-    if (ir.meta.commentPrefix !== undefined && typeof ir.meta.commentPrefix !== "string") {
+    if (migrated.meta.commentPrefix !== undefined && typeof migrated.meta.commentPrefix !== "string") {
       errors.push("'meta.commentPrefix' must be a string.");
     }
-    if (!["indent", "end_keyword"].includes(ir.meta.blockStyle)) {
-      errors.push("'meta.blockStyle' must be \"indent\" or \"end_keyword\".");
+    if (!VALID_PARADIGMS.includes(migrated.meta.paradigm)) {
+      errors.push(`'meta.paradigm' must be one of: ${VALID_PARADIGMS.join(", ")}.`);
     }
-    if (
-      ir.meta.blockStyle === "end_keyword" &&
-      (typeof ir.meta.endKeyword !== "string" || !ir.meta.endKeyword.trim())
-    ) {
-      errors.push("'meta.endKeyword' must be a non-empty string when blockStyle is \"end_keyword\".");
+
+    const syntax = migrated.meta.syntax;
+    if (!syntax || typeof syntax !== "object" || Array.isArray(syntax)) {
+      errors.push("'meta.syntax' must be an object.");
+    } else {
+      if (!VALID_BLOCK_STYLES.includes(syntax.blockStyle)) {
+        errors.push(`'meta.syntax.blockStyle' must be one of: ${VALID_BLOCK_STYLES.join(", ")}.`);
+      }
+      if (
+        syntax.blockStyle === "end_keyword" &&
+        (typeof syntax.endKeyword !== "string" || !syntax.endKeyword.trim())
+      ) {
+        errors.push("'meta.syntax.endKeyword' must be a non-empty string when blockStyle is \"end_keyword\".");
+      }
+      if (!VALID_SEPARATORS.includes(syntax.statementSeparator)) {
+        errors.push(`'meta.syntax.statementSeparator' must be one of: ${VALID_SEPARATORS.join(", ")}.`);
+      }
+      if (typeof syntax.openBlockToken !== "string" || !syntax.openBlockToken.trim()) {
+        errors.push("'meta.syntax.openBlockToken' must be a non-empty string.");
+      }
+      if (typeof syntax.closeBlockToken !== "string" || !syntax.closeBlockToken.trim()) {
+        errors.push("'meta.syntax.closeBlockToken' must be a non-empty string.");
+      }
+      if (typeof syntax.stringQuotes !== "string" || !syntax.stringQuotes.trim()) {
+        errors.push("'meta.syntax.stringQuotes' must be a non-empty string.");
+      }
+    }
+  }
+
+  // capabilities
+  if (!Array.isArray(migrated.capabilities)) {
+    errors.push("'capabilities' must be an array.");
+  } else {
+    for (const cap of migrated.capabilities) {
+      if (!VALID_CAPABILITIES.includes(cap)) {
+        errors.push(`Invalid capability '${cap}'. Must be one of: ${VALID_CAPABILITIES.join(", ")}.`);
+      }
     }
   }
 
   // operators
-  if (!ir.operators || typeof ir.operators !== "object" || Array.isArray(ir.operators)) {
+  if (!migrated.operators || typeof migrated.operators !== "object" || Array.isArray(migrated.operators)) {
     errors.push("Missing required 'operators' object.");
   } else {
-    for (const [opKey, opVal] of Object.entries(ir.operators)) {
+    for (const [opKey, opVal] of Object.entries(migrated.operators)) {
       if (!VALID_OPERATORS.includes(opKey)) {
         errors.push(`Unknown operator key '${opKey}'.`);
       }
@@ -90,10 +324,10 @@ export function validateIR(ir) {
   }
 
   // rules
-  if (!Array.isArray(ir.rules)) {
+  if (!Array.isArray(migrated.rules)) {
     errors.push("'rules' must be an array.");
   } else {
-    ir.rules.forEach((rule, idx) => {
+    migrated.rules.forEach((rule, idx) => {
       if (!rule || typeof rule !== "object") {
         errors.push(`Rule at index ${idx} must be an object.`);
         return;
@@ -111,11 +345,11 @@ export function validateIR(ir) {
   }
 
   // tests
-  if (ir.tests !== undefined) {
-    if (!Array.isArray(ir.tests)) {
+  if (migrated.tests !== undefined) {
+    if (!Array.isArray(migrated.tests)) {
       errors.push("'tests' must be an array if provided.");
     } else {
-      ir.tests.forEach((test, idx) => {
+      migrated.tests.forEach((test, idx) => {
         if (!test || typeof test !== "object") {
           errors.push(`Test at index ${idx} must be an object.`);
           return;
@@ -137,10 +371,14 @@ export function validateIR(ir) {
 }
 
 /**
- * Starter Presets
- * - English-Like: blockStyle "indent"
- * - Hinglish: blockStyle "end_keyword" ("bas")
- * - Mini Game-Script: blockStyle "indent" with rich 2D Canvas drawing
+ * 7 Starter Presets (IR v2.0.0)
+ * - English-Like (procedural, indent)
+ * - Hinglish (procedural, end_keyword "bas")
+ * - Mini Game-Script (procedural, indent + 2D Canvas)
+ * - QuestScript (story, section_headers)
+ * - FlowData (pipeline, arrow separator)
+ * - BeatLang (music, indent)
+ * - SmartHome Rules (rules, indent)
  */
 export const PRESETS = {
   "english-like": {
@@ -148,7 +386,7 @@ export const PRESETS = {
     label: "English-Like",
     tagline: "Plain sentences that read like everyday English",
     preview: [
-      'set score to 10 plus 5',
+      "set score to 10 plus 5",
       'say "Score is " plus score',
     ],
     ir: {
@@ -156,11 +394,21 @@ export const PRESETS = {
         name: "English-Like",
         author: "langbuildX",
         version: IR_VERSION,
+        paradigm: "procedural",
         caseSensitive: false,
         commentPrefix: "#",
         blockStyle: "indent",
         endKeyword: "end",
+        syntax: {
+          blockStyle: "indent",
+          endKeyword: "end",
+          statementSeparator: "newline",
+          openBlockToken: "{",
+          closeBlockToken: "}",
+          stringQuotes: '"',
+        },
       },
+      capabilities: ["logic", "canvas"],
       operators: {
         "+": "plus",
         "-": "minus",
@@ -286,18 +534,28 @@ repeat 3 times
     tagline: "Hindi + English keywords with explicit 'bas' block endings",
     preview: [
       'batao "Namaste duniya!"',
-      'agar score bada 5 to',
+      "agar score bada 5 to",
     ],
     ir: {
       meta: {
         name: "Hinglish",
         author: "langbuildX",
         version: IR_VERSION,
+        paradigm: "procedural",
         caseSensitive: false,
         commentPrefix: "//",
         blockStyle: "end_keyword",
         endKeyword: "bas",
+        syntax: {
+          blockStyle: "end_keyword",
+          endKeyword: "bas",
+          statementSeparator: "newline",
+          openBlockToken: "{",
+          closeBlockToken: "}",
+          stringQuotes: '"',
+        },
       },
+      capabilities: ["logic", "canvas"],
       operators: {
         "+": "jodo",
         "-": "ghatao",
@@ -409,7 +667,7 @@ bas`,
     label: "Mini Game-Script",
     tagline: "Draw colorful worlds and sprites on a 320×240 canvas",
     preview: [
-      'clear',
+      "clear",
       'circle 160 120 34 "#6ea8fe"',
     ],
     ir: {
@@ -417,11 +675,21 @@ bas`,
         name: "Mini Game-Script",
         author: "langbuildX",
         version: IR_VERSION,
+        paradigm: "procedural",
         caseSensitive: false,
         commentPrefix: "//",
         blockStyle: "indent",
         endKeyword: "end",
+        syntax: {
+          blockStyle: "indent",
+          endKeyword: "end",
+          statementSeparator: "newline",
+          openBlockToken: "{",
+          closeBlockToken: "}",
+          stringQuotes: '"',
+        },
       },
+      capabilities: ["logic", "canvas"],
       operators: {
         "+": "+",
         "-": "-",
@@ -546,6 +814,491 @@ log "Mini Game-Script scene ready!"`,
       ],
     },
   },
+
+  "quest-script": {
+    id: "quest-script",
+    label: "QuestScript",
+    tagline: "Interactive branching stories with scenes, flags & choices",
+    preview: [
+      "[scene gate]",
+      'tell "You stand before the Misty Gate."',
+    ],
+    ir: {
+      meta: {
+        name: "QuestScript",
+        author: "langbuildX",
+        version: IR_VERSION,
+        paradigm: "story",
+        caseSensitive: false,
+        commentPrefix: "#",
+        blockStyle: "section_headers",
+        endKeyword: "end",
+        syntax: {
+          blockStyle: "section_headers",
+          endKeyword: "end",
+          statementSeparator: "newline",
+          openBlockToken: "{",
+          closeBlockToken: "}",
+          stringQuotes: '"',
+        },
+      },
+      capabilities: ["story"],
+      operators: {
+        "+": "+",
+        "-": "-",
+        "*": "*",
+        "/": "/",
+        "==": "==",
+        "!=": "!=",
+        ">": ">",
+        "<": "<",
+        and: "and",
+        or: "or",
+      },
+      rules: [
+        {
+          id: "scene",
+          action: "SCENE_DEF",
+          pattern: "[scene {id}]",
+          description: "Start a new story scene section",
+          example: "[scene gate]",
+        },
+        {
+          id: "tell",
+          action: "NARRATION",
+          pattern: "tell {text}",
+          description: "Add a narration line to the current scene",
+          example: 'tell "A lantern flickers ahead."',
+        },
+        {
+          id: "flag",
+          action: "SET_FLAG",
+          pattern: "flag {name} = {value}",
+          description: "Set a story flag to true or false",
+          example: "flag has_key = true",
+        },
+        {
+          id: "if-choice",
+          action: "IF_FLAG",
+          pattern: "when {flag} choice {label} -> {target}",
+          description: "Offer a choice only when a flag is true",
+          example: 'when has_key choice "Unlock the vault" -> vault',
+        },
+        {
+          id: "choice",
+          action: "CHOICE",
+          pattern: "choice {label} -> {target}",
+          description: "Add a branching choice to another scene",
+          example: 'choice "Enter the garden" -> garden',
+        },
+        {
+          id: "goto",
+          action: "GOTO_SCENE",
+          pattern: "goto {target}",
+          description: "Jump straight to another scene",
+          example: "goto victory",
+        },
+      ],
+      starterCode: `# QuestScript — 3-step branching adventure
+[scene gate]
+tell "You stand before the Misty Gate at dusk."
+tell "A brass key glints beside the mossy lantern."
+flag has_key = true
+choice "Walk into the Moonlit Garden" -> garden
+when has_key choice "Unlock the Secret Vault" -> vault
+
+[scene garden]
+tell "Silver fireflies swirl around an ancient sundial."
+tell "A hidden stone arch shimmers open ahead."
+choice "Step through the arch" -> victory
+choice "Return to the Misty Gate" -> gate
+
+[scene vault]
+tell "The heavy vault door swings open to reveal a star map."
+tell "You found the lost compass of the valley!"
+choice "Claim your victory" -> victory
+
+[scene victory]
+tell "Dawn breaks over the valley. Your quest is complete!"
+choice "Play again" -> gate`,
+      tests: [
+        {
+          name: "Scene with narration and choice compiles cleanly",
+          code: `[scene start]\ntell "Hello adventurer"\nchoice "Finish" -> end\n\n[scene end]\ntell "The end"`,
+          expectedOutput: [],
+        },
+        {
+          name: "Conditional flag choice compiles cleanly",
+          code: `[scene gate]\nflag has_key = true\nwhen has_key choice "Open Vault" -> vault\n\n[scene vault]\ntell "Inside the vault!"`,
+          expectedOutput: [],
+        },
+      ],
+    },
+  },
+
+  "flow-data": {
+    id: "flow-data",
+    label: "FlowData",
+    tagline: "Arrow-chained data pipelines with tables & SVG charts",
+    preview: [
+      'table sales "region,revenue"',
+      "filter revenue > 250 -> show table",
+    ],
+    ir: {
+      meta: {
+        name: "FlowData",
+        author: "langbuildX",
+        version: IR_VERSION,
+        paradigm: "pipeline",
+        caseSensitive: false,
+        commentPrefix: "#",
+        blockStyle: "indent",
+        endKeyword: "end",
+        syntax: {
+          blockStyle: "indent",
+          endKeyword: "end",
+          statementSeparator: "arrow",
+          openBlockToken: "{",
+          closeBlockToken: "}",
+          stringQuotes: '"',
+        },
+      },
+      capabilities: ["data", "logic"],
+      operators: {
+        "+": "+",
+        "-": "-",
+        "*": "*",
+        "/": "/",
+        "==": "==",
+        "!=": "!=",
+        ">": ">",
+        "<": "<",
+        and: "and",
+        or: "or",
+      },
+      rules: [
+        {
+          id: "table",
+          action: "DATA_LOAD",
+          pattern: "table {name} {cols}",
+          description: "Create a new dataset table with comma-separated columns",
+          example: 'table sales "region,revenue,units"',
+        },
+        {
+          id: "add",
+          action: "DATA_ADD_ROW",
+          pattern: "add {row}",
+          description: "Append a comma-separated row to the active table",
+          example: 'add "North,420,14"',
+        },
+        {
+          id: "filter",
+          action: "DATA_FILTER",
+          pattern: "filter {field} {op} {value}",
+          description: "Keep rows matching a comparison",
+          example: "filter revenue > 250",
+        },
+        {
+          id: "sort",
+          action: "DATA_SORT",
+          pattern: "sort {field} {dir}",
+          description: "Sort rows ascending (asc) or descending (desc)",
+          example: "sort revenue desc",
+        },
+        {
+          id: "count",
+          action: "DATA_AGGREGATE",
+          pattern: "count {field}",
+          description: "Count rows for a field",
+          example: "count region",
+        },
+        {
+          id: "sum",
+          action: "DATA_AGGREGATE",
+          pattern: "sum {field}",
+          description: "Sum numeric values in a column",
+          example: "sum revenue",
+        },
+        {
+          id: "show-table",
+          action: "RENDER_TABLE",
+          pattern: "show table",
+          description: "Render the active table as an HTML table view",
+          example: "show table",
+        },
+        {
+          id: "chart",
+          action: "RENDER_BAR_CHART",
+          pattern: "chart {x} {y}",
+          description: "Render an SVG bar chart for columns x and y",
+          example: "chart region revenue",
+        },
+        {
+          id: "say",
+          action: "PRINT",
+          pattern: "say {expr}",
+          description: "Print a summary message to Output",
+          example: 'say "Pipeline complete!"',
+        },
+      ],
+      starterCode: `# Build a quarterly sales pipeline with arrow chaining
+table sales "region,revenue,units" -> add "North,420,14" -> add "South,280,9" -> add "West,510,17" -> add "East,195,6"
+filter revenue > 250 -> sort revenue desc -> sum revenue -> show table -> chart region revenue
+say "Sales pipeline ready!"`,
+      tests: [
+        {
+          name: "Arrow pipeline loads, filters, renders, and logs",
+          code: `table sales "region,revenue" -> add "North,400" -> add "East,100" -> filter revenue > 200 -> show table\nsay "DONE"`,
+          expectedOutput: ["DONE"],
+        },
+        {
+          name: "Sort and chart pipeline runs cleanly",
+          code: `table items "name,qty" -> add "A,5" -> add "B,12" -> sort qty desc -> chart name qty\nsay "OK"`,
+          expectedOutput: ["OK"],
+        },
+      ],
+    },
+  },
+
+  "beat-lang": {
+    id: "beat-lang",
+    label: "BeatLang",
+    tagline: "Live synth, chords & drum loops in a compact music DSL",
+    preview: [
+      "tempo 116",
+      'chord "C4,E4,G4" 1',
+    ],
+    ir: {
+      meta: {
+        name: "BeatLang",
+        author: "langbuildX",
+        version: IR_VERSION,
+        paradigm: "music",
+        caseSensitive: false,
+        commentPrefix: "#",
+        blockStyle: "indent",
+        endKeyword: "end",
+        syntax: {
+          blockStyle: "indent",
+          endKeyword: "end",
+          statementSeparator: "newline",
+          openBlockToken: "{",
+          closeBlockToken: "}",
+          stringQuotes: '"',
+        },
+      },
+      capabilities: ["music"],
+      operators: {
+        "+": "+",
+        "-": "-",
+        "*": "*",
+        "/": "/",
+        "==": "==",
+        "!=": "!=",
+        ">": ">",
+        "<": "<",
+        and: "and",
+        or: "or",
+      },
+      rules: [
+        {
+          id: "tempo",
+          action: "SET_TEMPO",
+          pattern: "tempo {bpm}",
+          description: "Set playback tempo in beats per minute",
+          example: "tempo 116",
+        },
+        {
+          id: "note",
+          action: "PLAY_NOTE",
+          pattern: "note {pitch} {beats}",
+          description: "Play a single synth note for a duration in beats",
+          example: 'note "E4" 0.5',
+        },
+        {
+          id: "chord",
+          action: "PLAY_CHORD",
+          pattern: "chord {pitches} {beats}",
+          description: "Play a comma-separated chord for a duration in beats",
+          example: 'chord "C4,E4,G4" 1',
+        },
+        {
+          id: "drum",
+          action: "PLAY_DRUM",
+          pattern: "drum {kind} {beats}",
+          description: "Trigger a drum hit (kick, snare, hihat)",
+          example: 'drum "kick" 1',
+        },
+        {
+          id: "rest",
+          action: "REST",
+          pattern: "rest {beats}",
+          description: "Pause for a duration in beats",
+          example: "rest 0.5",
+        },
+        {
+          id: "loop",
+          action: "LOOP_PATTERN",
+          pattern: "loop",
+          description: "Enable continuous looping of the pattern",
+          example: "loop",
+        },
+      ],
+      starterCode: `# Catchy 4-bar synth + kick/snare/hihat loop
+tempo 116
+loop
+
+# Bar 1
+drum "kick" 1
+chord "C4,E4,G4" 1
+drum "hihat" 0.5
+note "E4" 0.5
+drum "snare" 1
+
+# Bar 2
+note "G4" 0.5
+note "A4" 0.5
+drum "kick" 1
+chord "F4,A4,C5" 1
+drum "hihat" 0.5
+note "C5" 0.5
+
+# Bar 3
+drum "snare" 1
+chord "G4,B4,D5" 1
+drum "kick" 1
+note "B4" 0.5
+note "G4" 0.5
+
+# Bar 4
+drum "snare" 1
+drum "hihat" 0.5
+chord "C4,E4,G4" 1
+rest 0.5`,
+      tests: [
+        {
+          name: "Basic tempo, note, and drum sequence compiles cleanly",
+          code: `tempo 120\ndrum "kick" 1\nnote "C4" 0.5\nchord "C4,E4,G4" 1\nrest 0.5`,
+          expectedOutput: [],
+        },
+        {
+          name: "Loop flag activates without errors",
+          code: `tempo 100\nloop\nnote "A4" 1`,
+          expectedOutput: [],
+        },
+      ],
+    },
+  },
+
+  "smarthome-rules": {
+    id: "smarthome-rules",
+    label: "SmartHome Rules",
+    tagline: "Event-driven state machines & automation triggers",
+    preview: [
+      'state light = "off"',
+      'when "Motion Detected" -> set light = "on"',
+    ],
+    ir: {
+      meta: {
+        name: "SmartHome Rules",
+        author: "langbuildX",
+        version: IR_VERSION,
+        paradigm: "rules",
+        caseSensitive: false,
+        commentPrefix: "#",
+        blockStyle: "indent",
+        endKeyword: "end",
+        syntax: {
+          blockStyle: "indent",
+          endKeyword: "end",
+          statementSeparator: "newline",
+          openBlockToken: "{",
+          closeBlockToken: "}",
+          stringQuotes: '"',
+        },
+      },
+      capabilities: ["rules"],
+      operators: {
+        "+": "+",
+        "-": "-",
+        "*": "*",
+        "/": "/",
+        "==": "==",
+        "!=": "!=",
+        ">": ">",
+        "<": "<",
+        and: "and",
+        or: "or",
+      },
+      rules: [
+        {
+          id: "state",
+          action: "DEFINE_STATE",
+          pattern: "state {name} = {value}",
+          description: "Declare a tracked device state with an initial value",
+          example: 'state light = "off"',
+        },
+        {
+          id: "when-set",
+          action: "ON_TRIGGER",
+          pattern: "when {event} -> set {name} = {value}",
+          description: "Update a state when an event fires",
+          example: 'when "Motion Detected" -> set light = "on"',
+        },
+        {
+          id: "when-say",
+          action: "ON_TRIGGER",
+          pattern: "when {event} -> say {message}",
+          description: "Log a message when an event fires",
+          example: 'when "Night Mode" -> say "House locked."',
+        },
+        {
+          id: "emit",
+          action: "EMIT_EVENT",
+          pattern: "emit {event}",
+          description: "Fire an event immediately to trigger matching rules",
+          example: 'emit "Motion Detected"',
+        },
+        {
+          id: "transition",
+          action: "TRANSITION_STATE",
+          pattern: "transition {name} to {value}",
+          description: "Transition a named state to a new value",
+          example: 'transition door to "locked"',
+        },
+      ],
+      starterCode: `# SmartHome device states
+state light = "off"
+state door = "locked"
+state thermostat = 21
+
+# Automation triggers
+when "Motion Detected" -> set light = "on"
+when "Motion Detected" -> say "Hallway motion detected — lights turned on."
+when "Night Mode" -> set light = "dim"
+when "Night Mode" -> set door = "locked"
+when "Night Mode" -> set thermostat = 18
+when "Night Mode" -> say "Night Mode active: doors locked, thermostat set to 18."
+when "Good Morning" -> set light = "on"
+when "Good Morning" -> set thermostat = 22
+when "Good Morning" -> say "Good morning! Warming up the living room."
+
+# Fire an initial event
+emit "Motion Detected"`,
+      tests: [
+        {
+          name: "State definition and event trigger compile cleanly",
+          code: `state light = "off"\nwhen "Motion Detected" -> set light = "on"\nemit "Motion Detected"`,
+          expectedOutput: [],
+        },
+        {
+          name: "Night Mode multi-action trigger compiles cleanly",
+          code: `state door = "unlocked"\nstate thermostat = 21\nwhen "Night Mode" -> set door = "locked"\nwhen "Night Mode" -> set thermostat = 18\nemit "Night Mode"`,
+          expectedOutput: [],
+        },
+      ],
+    },
+  },
 };
 
 export const BLANK_IR = {
@@ -553,11 +1306,21 @@ export const BLANK_IR = {
     name: "My Custom Language",
     author: "You",
     version: IR_VERSION,
+    paradigm: "custom",
     caseSensitive: false,
     commentPrefix: "#",
     blockStyle: "indent",
     endKeyword: "end",
+    syntax: {
+      blockStyle: "indent",
+      endKeyword: "end",
+      statementSeparator: "newline",
+      openBlockToken: "{",
+      closeBlockToken: "}",
+      stringQuotes: '"',
+    },
   },
+  capabilities: ["logic"],
   operators: {
     "+": "+",
     "-": "-",

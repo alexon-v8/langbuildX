@@ -23,12 +23,14 @@ import {
 } from "./state.js";
 import { initRulesPanel, renderRulesPanel } from "./ui/rules-panel.js";
 import { initEditorPanel, updateEditorChrome, syncJsonAndTests, resetTestsPanel, getEditorValue, setEditorValue, getEditorEl } from "./ui/editor-panel.js";
-import { initOutputPanel, runCurrentProgram, clearResults, renderErrorCard, setResultMode, evaluateJsMacroTrust } from "./ui/output-panel.js";
+import { initOutputPanel, runCurrentProgram, clearResults, renderErrorCard, setResultMode, syncResultTabs, evaluateJsMacroTrust } from "./ui/output-panel.js";
 import { initEngineDrawer } from "./ui/engine-drawer.js";
 import { initAiPanel, setAiPanelOpen, toggleAiPanel, resetAiUiOnReset } from "./ui/ai-panel.js";
 
 const $ = (id) => document.getElementById(id);
 const state = getState();
+const PRIMARY_TAB = { "quest-script": "story", "flow-data": "data", "beat-lang": "audio", "smarthome-rules": "rules", "mini-game-script": "both" };
+const tagFor = (m) => { const bs = m.syntax?.blockStyle || m.blockStyle; return bs === "end_keyword" ? `end: ${m.syntax?.endKeyword || m.endKeyword || "end"}` : bs === "braces" ? "braces { }" : bs === "section_headers" ? "[sections]" : "indent"; };
 const readHideWelcome = () => { try { return localStorage.getItem(STORAGE_HIDE_WELCOME) === "1"; } catch { return false; } };
 const writeHideWelcome = (flag) => { try { flag ? localStorage.setItem(STORAGE_HIDE_WELCOME, "1") : localStorage.removeItem(STORAGE_HIDE_WELCOME); } catch {} };
 
@@ -37,6 +39,7 @@ function syncHeaderAndViews({ run = false, resetTests = true, clear = false, res
   $("lang-name-input").value = state.activeIR.meta?.name || "Untitled Language";
   renderRulesPanel();
   if (clear) clearResults();
+  syncResultTabs(state.activeIR, state.lastArtifacts);
   updateEditorChrome();
   if (resetTests) resetTestsPanel();
   if (resultMode) setResultMode(resultMode);
@@ -58,7 +61,7 @@ function loadLanguage({ presetId = "scratch", ir, code = "", autoRun = false, sa
 
 const loadPreset = (id, opts = {}) => PRESETS[id] && loadLanguage({
   presetId: id, ir: PRESETS[id].ir, code: PRESETS[id].ir.starterCode || "",
-  resultMode: id === "mini-game-script" ? "both" : "output", ...opts,
+  resultMode: PRIMARY_TAB[id] || "output", ...opts,
 });
 const loadScratchIR = (opts = {}) => loadLanguage({ presetId: "scratch", ir: BLANK_IR, code: BLANK_IR.starterCode || "", ...opts });
 
@@ -88,7 +91,12 @@ function setupWelcomeDialog() {
     const card = el("button", "welcome-card");
     card.type = "button";
     const top = el("div", "welcome-card-top");
-    top.append(el("span", "welcome-card-title", preset.label), el("span", "welcome-card-tag", preset.ir.meta.blockStyle === "end_keyword" ? `end: ${preset.ir.meta.endKeyword}` : "indent"));
+    const badges = el("div", "welcome-card-badges");
+    if (preset.ir.meta.paradigm && preset.ir.meta.paradigm !== "procedural") {
+      badges.appendChild(el("span", "welcome-card-paradigm", preset.ir.meta.paradigm));
+    }
+    badges.appendChild(el("span", "welcome-card-tag", tagFor(preset.ir.meta)));
+    top.append(el("span", "welcome-card-title", preset.label), badges);
     card.append(top, el("p", "welcome-card-desc", preset.tagline), el("pre", "welcome-snippet", preset.preview.join("\n")));
     card.addEventListener("click", () => { loadPreset(preset.id, { autoRun: true, save: true }); dialog.close(); });
     cards.appendChild(card);
@@ -148,7 +156,7 @@ function setupSaveExportDropdown() {
       renderErrorCard({ title: `Fix line ${compiled.error.line} before exporting`, message: compiled.error.message, suggestion: compiled.error.suggestion });
       return setStatus(`Check line ${compiled.error.line}`, "error");
     }
-    handleExportResult(await exportStandaloneHTML({ ir: state.activeIR, code: getEditorValue(), compiledJs: compiled.code }), "Downloaded runnable app", "Runnable HTML app saved.", "Could not export runnable HTML.");
+    handleExportResult(await exportStandaloneHTML({ ir: state.activeIR, code: getEditorValue(), compiledJs: compiled.code, artifacts: state.lastArtifacts }), "Downloaded runnable app", "Runnable HTML app saved.", "Could not export runnable HTML.");
   });
   $("reset-demo-btn")?.addEventListener("click", () => { setOpen(false); const d = $("reset-confirm-dialog"); if (d && !d.open) d.showModal(); });
 }
@@ -222,7 +230,7 @@ function init() {
   const saved = loadWorkspaceState();
   if (saved?.activeIR) {
     const pid = PRESETS[saved.presetId] ? saved.presetId : "scratch";
-    loadLanguage({ presetId: pid, ir: saved.activeIR, code: saved.code ?? saved.activeIR.starterCode ?? "", resultMode: pid === "mini-game-script" ? "both" : "output" });
+    loadLanguage({ presetId: pid, ir: saved.activeIR, code: saved.code ?? saved.activeIR.starterCode ?? "", resultMode: PRIMARY_TAB[pid] || "output" });
     setStatus("Restored saved work", "ready");
   } else {
     loadPreset("english-like", { autoRun: false, save: false });

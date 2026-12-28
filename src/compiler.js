@@ -1,10 +1,12 @@
 /**
- * langbuildX — Dynamic Pattern-Based Compiler & JS Transpiler
+ * langbuildX — Dynamic Pattern-Based Compiler & JS Transpiler (v2)
  * Zero hardcoded language keywords: compiles strictly from active IR JSON.
  * Supports Unicode keywords/scripts (Devanagari, Bengali, Spanish, emojis),
  * string-literal-safe operator replacement with Unicode boundary lookarounds,
- * both "indent" and "end_keyword" block styles, source-line mapping, and
- * __step(line) infinite-loop guard injection.
+ * all 4 block styles ("indent", "end_keyword", "braces", "section_headers"),
+ * inline statement separators ("none", "semicolon", "arrow"),
+ * configurable stringQuotes, source-line mapping, __step(line) infinite-loop
+ * guard injection, and all IR v2 domain actions.
  */
 
 const OPERATOR_TO_JS = Object.freeze({
@@ -60,14 +62,178 @@ function getSlot(slots, ...names) {
 }
 
 /**
- * Heuristic check for whether a MACRO template is direct JavaScript runtime code
+ * Strip matching outer quotes ("..." or '...') from a string if present.
+ */
+function stripQuotes(raw) {
+  const s = String(raw ?? "").trim();
+  if (s.length >= 2) {
+    const first = s[0];
+    const last = s[s.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      return s.slice(1, -1);
+    }
+  }
+  return s;
+}
+
+/**
+ * Resolve custom quote configuration from ir.meta.syntax.stringQuotes.
+ * Returns [openQuote, closeQuote] for non-standard quotes, or null for standard quotes.
+ */
+function resolveQuotePair(stringQuotes) {
+  if (Array.isArray(stringQuotes) && stringQuotes.length >= 2) {
+    const open = String(stringQuotes[0]);
+    const close = String(stringQuotes[1]);
+    if (open && close && !(open === '"' && close === '"') && !(open === "'" && close === "'")) {
+      return [open, close];
+    }
+    return null;
+  }
+  if (typeof stringQuotes === "string") {
+    const t = stringQuotes.trim();
+    if (t === "guillemet" || t === "«»") return ["«", "»"];
+    if (t.length === 2 && t[0] !== t[1]) return [t[0], t[1]];
+  }
+  return null;
+}
+
+/**
+ * Normalize custom quote pairs (e.g. «hello») into standard JS double-quoted strings ("hello").
+ */
+function normalizeCustomQuotes(input, quotePair) {
+  if (!quotePair || typeof input !== "string" || !input.includes(quotePair[0])) {
+    return input;
+  }
+  const [openQ, closeQ] = quotePair;
+  let out = "";
+  let i = 0;
+  let inStdQuote = null;
+
+  while (i < input.length) {
+    const ch = input[i];
+    if (inStdQuote) {
+      out += ch;
+      if (ch === "\\" && i + 1 < input.length) {
+        out += input[++i];
+      } else if (ch === inStdQuote) {
+        inStdQuote = null;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      inStdQuote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (input.startsWith(openQ, i)) {
+      i += openQ.length;
+      let inner = "";
+      while (i < input.length && !input.startsWith(closeQ, i)) {
+        const c = input[i];
+        if (c === "\\" && i + 1 < input.length) {
+          inner += input[++i];
+        } else {
+          inner += c;
+        }
+        i += 1;
+      }
+      if (input.startsWith(closeQ, i)) {
+        i += closeQ.length;
+      }
+      out += JSON.stringify(inner);
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+/**
+ * Split a line by a delimiter (e.g. ";" or "->") strictly outside quotes, (...), [...], and {...}.
+ */
+function splitOutsideDelimiters(line, sep, quotePair = null) {
+  const parts = [];
+  let start = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let inQuote = null;
+  let inCustomQuote = false;
+  const openQ = quotePair ? quotePair[0] : null;
+  const closeQ = quotePair ? quotePair[1] : null;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+
+    if (inCustomQuote) {
+      if (closeQ && line.startsWith(closeQ, i)) {
+        inCustomQuote = false;
+        i += closeQ.length - 1;
+      }
+      continue;
+    }
+
+    if (inQuote) {
+      if (ch === "\\" && i + 1 < line.length) {
+        i += 1;
+      } else if (ch === inQuote) {
+        inQuote = null;
+      }
+      continue;
+    }
+
+    if (openQ && line.startsWith(openQ, i)) {
+      inCustomQuote = true;
+      i += openQ.length - 1;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+    } else if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")" && parenDepth > 0) {
+      parenDepth -= 1;
+    } else if (ch === "[") {
+      bracketDepth += 1;
+    } else if (ch === "]" && bracketDepth > 0) {
+      bracketDepth -= 1;
+    } else if (ch === "{") {
+      braceDepth += 1;
+    } else if (ch === "}" && braceDepth > 0) {
+      braceDepth -= 1;
+    } else if (
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      braceDepth === 0 &&
+      line.startsWith(sep, i)
+    ) {
+      parts.push(line.slice(start, i).trim());
+      i += sep.length - 1;
+      start = i + 1;
+    }
+  }
+
+  parts.push(line.slice(start).trim());
+  return parts.filter((p) => p.length > 0);
+}
+
+/**
+ * Heuristic check for whether a MACRO/CUSTOM_ACTION template is direct JavaScript runtime code
  * (vs. source-level syntax that should be compiled recursively through IR rules).
  */
 function looksLikeJsMacroTemplate(template) {
   const trimmed = String(template ?? "").trim();
   if (!trimmed) return false;
   return (
-    /\b(__print|__step|__canvas\.|__line\s*=|Math\.)/.test(trimmed) ||
+    /\b(__print|__step|__canvas\.|__story\.|__data\.|__audio\.|__rules\.|__line\s*=|Math\.)/.test(trimmed) ||
     (/^(let|const|var|if|for|while|return)\b/.test(trimmed) && /[;{}]/.test(trimmed)) ||
     (/^[a-zA-Z_$][a-zA-Z0-9_$]*\s*\(/.test(trimmed) && trimmed.endsWith(";"))
   );
@@ -273,15 +439,12 @@ function buildOperatorReplacements(operators, caseSensitive) {
     if (!jsOp || typeof customToken !== "string" || !customToken.trim()) continue;
     const token = customToken.trim();
 
-    // Avoid redundant replacement when token is already identical to JS operator
     if (token === jsOp) continue;
 
     const firstChar = [...token][0];
     const lastChar = [...token][token.length - 1];
     const escaped = escapeRegExp(token).replace(/\s+/g, "\\s+");
 
-    // Use Unicode boundary lookarounds with the `u` flag so identifiers like
-    // `score` (contains "or") or `handle` (contains "and") are never corrupted.
     const prefix = isWordCharStart(firstChar) ? "(?<![\\p{L}\\p{N}_])" : "";
     const suffix = isWordCharStart(lastChar) ? "(?![\\p{L}\\p{N}_])" : "";
     const flags = caseSensitive ? "gu" : "giu";
@@ -293,26 +456,24 @@ function buildOperatorReplacements(operators, caseSensitive) {
     });
   }
 
-  // Match longer tokens first (e.g. "is not" before "is", "divided by" before "by")
   entries.sort((a, b) => b.length - a.length);
   return entries;
 }
 
 /**
  * Transform an expression string:
- * 1. Keep string literals completely untouched.
- * 2. Replace all declared variable references (both ASCII and Unicode) with
- *    __env["varName"] using Unicode boundary lookarounds (including \. in the
- *    prefix lookbehind so property accesses like obj.score are not rewritten).
- *    Uses temporary private-use placeholders so custom operator replacement
- *    never corrupts quoted variable keys inside __env["..."].
- * 3. Replace custom operators using Unicode boundary lookarounds (`u` flag).
+ * 1. Normalize custom string quotes (e.g. «hello» -> "hello").
+ * 2. Keep string literals completely untouched.
+ * 3. Replace declared variable references (excluding local function params) with __env["varName"].
+ * 4. Replace custom operators using Unicode boundary lookarounds (`u` flag).
  */
-function transformExpression(rawExpr, opReplacements, declaredVars) {
-  const segments = splitStringLiterals(rawExpr.trim());
+function transformExpression(rawExpr, opReplacements, declaredVars, localParams = null, quotePair = null) {
+  const normalized = normalizeCustomQuotes(String(rawExpr ?? "").trim(), quotePair);
+  const segments = splitStringLiterals(normalized);
 
-  // Precompute declared variable names (longest first)
-  const varNames = [...declaredVars].sort((a, b) => b.length - a.length);
+  const varNames = [...declaredVars]
+    .filter((v) => !(localParams && localParams.has(v)))
+    .sort((a, b) => b.length - a.length);
   const placeholders = [];
 
   return segments
@@ -320,7 +481,6 @@ function transformExpression(rawExpr, opReplacements, declaredVars) {
       if (seg.isString) return seg.text;
       let text = seg.text;
 
-      // Step 1: Isolate declared variable references with private-use placeholders
       for (const orig of varNames) {
         const re = new RegExp(
           `(?<![\\p{L}\\p{M}\\p{N}_\\.])${escapeRegExp(orig)}(?![\\p{L}\\p{M}\\p{N}_])`,
@@ -334,23 +494,98 @@ function transformExpression(rawExpr, opReplacements, declaredVars) {
         }
       }
 
-      // Step 2: Replace custom operators with canonical JS operators
       for (const entry of opReplacements) {
         text = text.replace(entry.regex, ` ${entry.jsOp} `);
       }
 
-      // Step 3: Restore __env["..."] references
       for (const { token, target } of placeholders) {
         text = text.replaceAll(token, target);
       }
 
-      // Collapse double whitespace introduced by operator padding while keeping single spaces
       return text.replace(/\s{2,}/g, " ").trim();
     })
     .join(" ")
     .replace(/\s+([,)\]])/g, "$1")
     .replace(/([(\[])\s+/g, "$1")
     .trim();
+}
+
+/**
+ * Helper: compile a raw slot as a quoted string literal if it is a bare token,
+ * or as a JS expression if it is already quoted, numeric, boolean, or references a variable.
+ */
+function compileValueOrLiteral(raw, exprFn, declaredVars, localParams = null) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "undefined";
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return exprFn(trimmed);
+  }
+  if (/^-?\d+(\.\d+)?$/.test(trimmed) || /^(true|false|null)$/i.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  if (declaredVars.has(trimmed) || (localParams && localParams.has(trimmed))) {
+    return exprFn(trimmed);
+  }
+  if (/[+\-*/()]/.test(trimmed)) {
+    return exprFn(trimmed);
+  }
+  return JSON.stringify(trimmed);
+}
+
+/**
+ * Helper: compile a slot as a string identifier (table name, scene id, pitch, event name, etc.).
+ * Keeps quoted strings and declared variable references as expressions; quotes bare tokens.
+ */
+function compileStringOrVar(raw, exprFn, declaredVars, localParams = null, fallback = "null") {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return fallback;
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return exprFn(trimmed);
+  }
+  if (declaredVars.has(trimmed) || (localParams && localParams.has(trimmed))) {
+    return exprFn(trimmed);
+  }
+  return JSON.stringify(trimmed);
+}
+
+/**
+ * Helper: parse a comma-separated list of JS expressions (ignoring commas inside quotes/brackets).
+ */
+function splitArgList(raw, quotePair = null) {
+  const s = String(raw ?? "").trim();
+  if (!s) return [];
+  return splitOutsideDelimiters(s, ",", quotePair);
+}
+
+/**
+ * Helper: parse inline rule trigger actions like `set light = "on"` or `alarm = true; status = "alert"`
+ * into a JSON-safe setState object expression + readable action label.
+ */
+function parseTriggerAction(rawAction, exprFn, declaredVars, localParams, quotePair) {
+  const text = normalizeCustomQuotes(String(rawAction ?? "").trim(), quotePair);
+  if (!text) return { label: JSON.stringify("triggered"), setStateJs: "null", messageJs: "null" };
+
+  const setStateEntries = [];
+  const clauses = splitOutsideDelimiters(text, ";", quotePair);
+  const messageParts = [];
+
+  for (const clause of clauses) {
+    const clean = clause.replace(/^(set|let)\s+/i, "").trim();
+    const assignMatch = clean.match(/^([\p{L}\p{N}_]+)\s*(?:=|to)\s*(.+)$/iu);
+    if (assignMatch) {
+      const k = assignMatch[1].trim();
+      const v = compileValueOrLiteral(assignMatch[2].trim(), exprFn, declaredVars, localParams);
+      setStateEntries.push(`${JSON.stringify(k)}: ${v}`);
+      messageParts.push(`${k} = ${stripQuotes(assignMatch[2].trim())}`);
+    } else if (clean) {
+      messageParts.push(stripQuotes(clean));
+    }
+  }
+
+  const label = JSON.stringify(text);
+  const setStateJs = setStateEntries.length > 0 ? `{ ${setStateEntries.join(", ")} }` : "null";
+  const messageJs = messageParts.length > 0 ? JSON.stringify(messageParts.join(", ")) : "null";
+  return { label, setStateJs, messageJs };
 }
 
 /**
@@ -364,7 +599,6 @@ function pickSuggestion(rawLine, rules) {
   const lower = rawLine.trim().toLowerCase();
   const firstToken = lower.split(/\s+/)[0] || "";
 
-  // Try matching a rule whose pattern shares a prefix/keyword hint
   let best = null;
   for (const r of rules) {
     if (!r.pattern) continue;
@@ -421,10 +655,28 @@ export function compile(source, ir) {
     };
   }
 
+  const syntax = ir.meta.syntax && typeof ir.meta.syntax === "object" ? ir.meta.syntax : {};
   const caseSensitive = Boolean(ir.meta.caseSensitive);
   const commentPrefix = typeof ir.meta.commentPrefix === "string" ? ir.meta.commentPrefix.trim() : "";
-  const blockStyle = ir.meta.blockStyle === "end_keyword" ? "end_keyword" : "indent";
-  const endKeyword = typeof ir.meta.endKeyword === "string" ? ir.meta.endKeyword.trim() : "";
+
+  const rawBlockStyle = syntax.blockStyle || ir.meta.blockStyle || "indent";
+  const blockStyle = ["indent", "end_keyword", "braces", "section_headers"].includes(rawBlockStyle)
+    ? rawBlockStyle
+    : "indent";
+
+  const endKeyword = typeof (syntax.endKeyword ?? ir.meta.endKeyword) === "string"
+    ? (syntax.endKeyword ?? ir.meta.endKeyword).trim()
+    : "";
+  const openBlockToken = typeof syntax.openBlockToken === "string" && syntax.openBlockToken.trim()
+    ? syntax.openBlockToken.trim()
+    : "{";
+  const closeBlockToken = typeof syntax.closeBlockToken === "string" && syntax.closeBlockToken.trim()
+    ? syntax.closeBlockToken.trim()
+    : "}";
+  const statementSeparator = ["none", "semicolon", "arrow"].includes(syntax.statementSeparator)
+    ? syntax.statementSeparator
+    : "none";
+  const quotePair = resolveQuotePair(syntax.stringQuotes);
 
   const compiledRules = ir.rules
     .filter((r) => r && r.action && r.pattern)
@@ -441,6 +693,15 @@ export function compile(source, ir) {
       ? new RegExp(`^${escapeRegExp(endKeyword)}$`, caseSensitive ? "u" : "iu")
       : null;
 
+  const closeBraceRegex =
+    blockStyle === "braces" && closeBlockToken
+      ? new RegExp(`^${escapeRegExp(closeBlockToken)}$`, caseSensitive ? "u" : "iu")
+      : null;
+
+  const elseRulePatterns = compiledRules
+    .filter((c) => c.rule.action === "ELSE")
+    .map((c) => c.pattern);
+
   const lines = String(source ?? "").replace(/\r\n/g, "\n").split("\n");
 
   const jsLines = [];
@@ -452,14 +713,8 @@ export function compile(source, ir) {
     }
   };
 
-  // Emit scoped program environment once at top of generated JS so variables
-  // assigned inside IF/ELSE/REPEAT_N/WHILE blocks remain accessible afterward
-  // without collisions with JS reserved words or prototype properties.
   emit("const __env = Object.create(null);");
 
-  // Block stack entries:
-  // - indent mode: { kind: "IF" | "ELSE" | "REPEAT_N" | "WHILE", indent: number }
-  // - end_keyword mode: { kind: "IF" | "ELSE" | "REPEAT_N" | "WHILE" }
   const blockStack = [];
   let repeatCounter = 0;
 
@@ -477,10 +732,55 @@ export function compile(source, ir) {
 
   const pad = () => "  ".repeat(blockStack.length);
 
-  const compileLine = (rawLine, srcLine, macroDepth = 0, stackFloor = 0, isMacroLine = false) => {
-    const trimmed = rawLine.trim();
+  const getActiveLocalParams = () => {
+    const params = new Set();
+    for (const frame of blockStack) {
+      if (frame.localParams) {
+        for (const p of frame.localParams) params.add(p);
+      }
+    }
+    return params.size > 0 ? params : null;
+  };
 
-    // Skip blank lines and comments
+  const matchRules = (candidateText) => {
+    const normalizedCandidate = quotePair ? normalizeCustomQuotes(candidateText, quotePair) : candidateText;
+    for (const entry of compiledRules) {
+      const slots = matchPatternBalanced(normalizedCandidate, entry.pattern, caseSensitive);
+      if (slots) {
+        return { rule: entry.rule, pattern: entry.pattern, slots };
+      }
+    }
+    return null;
+  };
+
+  const isBraceElseLine = (trimmed) => {
+    if (blockStyle !== "braces" || !closeBlockToken) return false;
+    if (!trimmed.startsWith(closeBlockToken)) return false;
+    let rest = trimmed.slice(closeBlockToken.length).trim();
+    if (!rest) return false;
+    if (openBlockToken && rest.endsWith(openBlockToken)) {
+      rest = rest.slice(0, rest.length - openBlockToken.length).trim();
+    }
+    for (const pat of elseRulePatterns) {
+      const cleanPat = openBlockToken && pat.endsWith(openBlockToken)
+        ? pat.slice(0, pat.length - openBlockToken.length).trim()
+        : pat;
+      if (matchPatternBalanced(rest, cleanPat, caseSensitive)) {
+        return true;
+      }
+    }
+    return /^else$/i.test(rest);
+  };
+
+  const closeAllBlocks = (srcLine, floor = 0) => {
+    while (blockStack.length > floor) {
+      blockStack.pop();
+      emit(`${pad()}}`, srcLine);
+    }
+  };
+
+  const compileStatement = (rawLine, srcLine, macroDepth = 0, stackFloor = 0, isMacroLine = false, isPipeline = false) => {
+    const trimmed = rawLine.trim();
     if (!trimmed) return null;
     if (commentPrefix && trimmed.startsWith(commentPrefix)) return null;
 
@@ -510,14 +810,52 @@ export function compile(source, ir) {
       return null;
     }
 
-    // Match line against ordered IR rules using balanced-delimiter scanning
-    let matched = null;
-    for (const entry of compiledRules) {
-      const slots = matchPatternBalanced(trimmed, entry.pattern, caseSensitive);
-      if (slots) {
-        matched = { rule: entry.rule, slots };
-        break;
+    // Handle braces block closing & `} else {`
+    if (blockStyle === "braces") {
+      if (closeBraceRegex && closeBraceRegex.test(trimmed)) {
+        if (blockStack.length === 0) {
+          return fail(
+            srcLine,
+            `I found "${trimmed}" on line ${srcLine}, but there is no open block to close.`,
+            trimmed,
+            `Remove the extra "${closeBlockToken}" or open a block with "${openBlockToken}" first.`
+          );
+        }
+        blockStack.pop();
+        emit(`${pad()}}`, srcLine);
+        return null;
       }
+
+      if (isBraceElseLine(trimmed)) {
+        if (blockStack.length === 0 || blockStack[blockStack.length - 1].kind !== "IF") {
+          return fail(
+            srcLine,
+            `I saw "${trimmed}" on line ${srcLine}, but there is no matching IF block open.`,
+            trimmed,
+            pickSuggestion("if", ir.rules)
+          );
+        }
+        blockStack[blockStack.length - 1] = { kind: "ELSE" };
+        emit(`${"  ".repeat(blockStack.length - 1)}} else {`, srcLine);
+        return null;
+      }
+    }
+
+    // Match line against ordered IR rules using balanced-delimiter scanning.
+    // In braces mode, if the line ends with openBlockToken, prefer matching
+    // without it so a trailing {cond} or {params} slot never swallows the brace.
+    let matched = null;
+    if (blockStyle === "braces" && openBlockToken && trimmed.endsWith(openBlockToken)) {
+      const withoutOpen = trimmed.slice(0, trimmed.length - openBlockToken.length).trim();
+      if (withoutOpen) {
+        const strippedMatch = matchRules(withoutOpen);
+        if (strippedMatch && !strippedMatch.pattern.endsWith(openBlockToken)) {
+          matched = strippedMatch;
+        }
+      }
+    }
+    if (!matched) {
+      matched = matchRules(trimmed);
     }
 
     if (!matched) {
@@ -533,12 +871,10 @@ export function compile(source, ir) {
     // Handle indentation-based block closing BEFORE emitting the new line
     if (blockStyle === "indent") {
       if (rule.action === "ELSE") {
-        // Close any inner blocks strictly deeper than this ELSE (respecting macro stackFloor)
         while (blockStack.length > stackFloor && blockStack[blockStack.length - 1].indent > indent) {
           blockStack.pop();
           emit(`${pad()}}`, srcLine);
         }
-        // Keep ELSE at the same depth as its matching IF
         if (blockStack.length === 0 || blockStack[blockStack.length - 1].kind !== "IF") {
           return fail(
             srcLine,
@@ -553,8 +889,6 @@ export function compile(source, ir) {
         return null;
       }
 
-      // For normal statements, close any block whose opening indent >= current indent.
-      // Single-line macro expansion inherits the caller's block context without closing it.
       if (!isMacroLine || blockStack.length > stackFloor) {
         while (blockStack.length > stackFloor && indent <= blockStack[blockStack.length - 1].indent) {
           blockStack.pop();
@@ -562,8 +896,6 @@ export function compile(source, ir) {
         }
       }
     } else if (rule.action === "ELSE") {
-      // end_keyword mode: keep ELSE at the EXACT same block depth as IF
-      // so a single endKeyword closes the whole if / else statement.
       if (blockStack.length === 0 || blockStack[blockStack.length - 1].kind !== "IF") {
         return fail(
           srcLine,
@@ -572,18 +904,29 @@ export function compile(source, ir) {
           pickSuggestion("if", ir.rules)
         );
       }
-      // Replace the IF frame in-place (depth stays unchanged!)
       blockStack[blockStack.length - 1] = { kind: "ELSE" };
       emit(`${"  ".repeat(blockStack.length - 1)}} else {`, srcLine);
       return null;
     }
 
-    const expr = (val) => transformExpression(val ?? "", opReplacements, declaredVars);
+    // In section_headers mode, a new SCENE_DEF cleanly closes any open inner blocks
+    if (blockStyle === "section_headers" && rule.action === "SCENE_DEF" && blockStack.length > stackFloor) {
+      closeAllBlocks(srcLine, stackFloor);
+    }
+
+    const localParams = getActiveLocalParams();
+    const expr = (val) => transformExpression(val ?? "", opReplacements, declaredVars, localParams, quotePair);
+    const valOrLit = (val) => compileValueOrLiteral(val, expr, declaredVars, localParams);
+    const strOrVar = (val, fallback = "null") => compileStringOrVar(val, expr, declaredVars, localParams, fallback);
+
+    const pushBlock = (kind, extra = {}) => {
+      blockStack.push(blockStyle === "indent" ? { kind, indent, ...extra } : { kind, ...extra });
+    };
 
     switch (rule.action) {
       case "PRINT": {
         emit(`${pad()}__line = ${srcLine};`, srcLine);
-        emit(`${pad()}__print(${expr(getSlot(slots, "expr", "value", "message"))});`, srcLine);
+        emit(`${pad()}__print(${expr(getSlot(slots, "expr", "value", "message", "text"))});`, srcLine);
         break;
       }
 
@@ -599,7 +942,7 @@ export function compile(source, ir) {
       case "IF": {
         emit(`${pad()}__line = ${srcLine};`, srcLine);
         emit(`${pad()}if (${expr(getSlot(slots, "cond", "condition"))}) {`, srcLine);
-        blockStack.push(blockStyle === "indent" ? { kind: "IF", indent } : { kind: "IF" });
+        pushBlock("IF");
         break;
       }
 
@@ -608,7 +951,7 @@ export function compile(source, ir) {
         const countExpr = expr(getSlot(slots, "count", "times"));
         emit(`${pad()}__line = ${srcLine};`, srcLine);
         emit(`${pad()}for (let ${iterVar} = 0; ${iterVar} < (${countExpr}); ${iterVar}++) {`, srcLine);
-        blockStack.push(blockStyle === "indent" ? { kind: "REPEAT_N", indent } : { kind: "REPEAT_N" });
+        pushBlock("REPEAT_N");
         emit(`${pad()}__step(${srcLine});`, srcLine);
         break;
       }
@@ -617,8 +960,56 @@ export function compile(source, ir) {
         const condExpr = expr(getSlot(slots, "cond", "condition"));
         emit(`${pad()}__line = ${srcLine};`, srcLine);
         emit(`${pad()}while (${condExpr}) {`, srcLine);
-        blockStack.push(blockStyle === "indent" ? { kind: "WHILE", indent } : { kind: "WHILE" });
+        pushBlock("WHILE");
         emit(`${pad()}__step(${srcLine});`, srcLine);
+        break;
+      }
+
+      case "LIST_NEW": {
+        const rawName = getSlot(slots, "name", "list");
+        const rawItems = getSlot(slots, "items", "values", "expr");
+        const items = rawItems ? splitArgList(rawItems, quotePair).map((it) => valOrLit(it)) : [];
+        if (rawName) declaredVars.add(rawName);
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__env[${JSON.stringify(rawName)}] = [${items.join(", ")}];`, srcLine);
+        break;
+      }
+
+      case "LIST_PUSH": {
+        const rawName = getSlot(slots, "name", "list");
+        const item = valOrLit(getSlot(slots, "item", "value", "expr"));
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}if (!Array.isArray(__env[${JSON.stringify(rawName)}])) __env[${JSON.stringify(rawName)}] = [];`, srcLine);
+        emit(`${pad()}__env[${JSON.stringify(rawName)}].push(${item});`, srcLine);
+        break;
+      }
+
+      case "FUNC_DEF": {
+        const rawName = getSlot(slots, "name");
+        const rawParams = getSlot(slots, "params", "args");
+        const paramList = rawParams
+          ? rawParams
+              .split(",")
+              .map((p) => p.trim())
+              .filter((p) => /^[\p{L}_][\p{L}\p{N}_]*$/u.test(p))
+          : [];
+        if (rawName) declaredVars.add(rawName);
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__env[${JSON.stringify(rawName)}] = function(${paramList.join(", ")}) {`, srcLine);
+        pushBlock("FUNC_DEF", { localParams: new Set(paramList) });
+        emit(`${pad()}__step(${srcLine});`, srcLine);
+        break;
+      }
+
+      case "FUNC_CALL": {
+        const rawName = getSlot(slots, "name");
+        const rawArgs = getSlot(slots, "args", "params");
+        const args = rawArgs ? splitArgList(rawArgs, quotePair).map((a) => expr(a)) : [];
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(
+          `${pad()}if (typeof __env[${JSON.stringify(rawName)}] === "function") { __env[${JSON.stringify(rawName)}](${args.join(", ")}); }`,
+          srcLine
+        );
         break;
       }
 
@@ -631,7 +1022,7 @@ export function compile(source, ir) {
       case "DRAW_CIRCLE": {
         emit(`${pad()}__line = ${srcLine};`, srcLine);
         emit(
-          `${pad()}__canvas.circle(${expr(slots.x)}, ${expr(slots.y)}, ${expr(getSlot(slots, "r", "size"))}, ${expr(slots.color)});`,
+          `${pad()}__canvas.circle(${expr(slots.x)}, ${expr(slots.y)}, ${expr(getSlot(slots, "r", "size"))}, ${valOrLit(slots.color)});`,
           srcLine
         );
         break;
@@ -640,7 +1031,7 @@ export function compile(source, ir) {
       case "DRAW_RECT": {
         emit(`${pad()}__line = ${srcLine};`, srcLine);
         emit(
-          `${pad()}__canvas.rect(${expr(slots.x)}, ${expr(slots.y)}, ${expr(slots.w)}, ${expr(slots.h)}, ${expr(slots.color)});`,
+          `${pad()}__canvas.rect(${expr(slots.x)}, ${expr(slots.y)}, ${expr(slots.w)}, ${expr(slots.h)}, ${valOrLit(slots.color)});`,
           srcLine
         );
         break;
@@ -649,12 +1040,318 @@ export function compile(source, ir) {
       case "DRAW_LINE": {
         emit(`${pad()}__line = ${srcLine};`, srcLine);
         emit(
-          `${pad()}__canvas.line(${expr(slots.x1)}, ${expr(slots.y1)}, ${expr(slots.x2)}, ${expr(slots.y2)}, ${expr(slots.color)});`,
+          `${pad()}__canvas.line(${expr(slots.x1)}, ${expr(slots.y1)}, ${expr(slots.x2)}, ${expr(slots.y2)}, ${valOrLit(slots.color)});`,
           srcLine
         );
         break;
       }
 
+      case "DRAW_TEXT": {
+        const xExpr = expr(getSlot(slots, "x"));
+        const yExpr = expr(getSlot(slots, "y"));
+        const textExpr = expr(getSlot(slots, "text", "value", "message", "expr"));
+        const colorRaw = getSlot(slots, "color");
+        const sizeRaw = getSlot(slots, "size");
+        const colorJs = colorRaw ? valOrLit(colorRaw) : '"#e5e7eb"';
+        const sizeJs = sizeRaw ? expr(sizeRaw) : "14";
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__canvas.text(${xExpr}, ${yExpr}, ${textExpr}, ${colorJs}, ${sizeJs});`, srcLine);
+        break;
+      }
+
+      // ---- Story / Interactive Fiction ----
+      case "SCENE_DEF": {
+        const idRaw = getSlot(slots, "id", "name", "scene", "title");
+        const titleRaw = getSlot(slots, "title", "label");
+        const idJs = strOrVar(idRaw, JSON.stringify("start"));
+        const titleJs = titleRaw && titleRaw !== idRaw ? valOrLit(titleRaw) : "undefined";
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__story.scene(${idJs}, ${titleJs});`, srcLine);
+        break;
+      }
+
+      case "NARRATION": {
+        const textJs = valOrLit(getSlot(slots, "text", "expr", "message", "value"));
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__story.say(${textJs});`, srcLine);
+        break;
+      }
+
+      case "CHOICE": {
+        const labelJs = valOrLit(getSlot(slots, "label", "text", "choice"));
+        const targetJs = strOrVar(getSlot(slots, "target", "scene", "to", "next"));
+        const ifFlagJs = getSlot(slots, "ifFlag", "flag", "when") ? strOrVar(getSlot(slots, "ifFlag", "flag", "when")) : "undefined";
+        const setFlagJs = getSlot(slots, "setFlag", "set") ? strOrVar(getSlot(slots, "setFlag", "set")) : "undefined";
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__story.choice(${labelJs}, ${targetJs}, ${ifFlagJs}, ${setFlagJs});`, srcLine);
+        break;
+      }
+
+      case "GOTO_SCENE": {
+        const targetJs = strOrVar(getSlot(slots, "target", "scene", "id", "name"));
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__story.goto(${targetJs});`, srcLine);
+        break;
+      }
+
+      case "SET_FLAG": {
+        const flagJs = strOrVar(getSlot(slots, "name", "flag"));
+        const valRaw = getSlot(slots, "value", "state");
+        const valJs = valRaw ? expr(valRaw) : "true";
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__story.flag(${flagJs}, ${valJs});`, srcLine);
+        break;
+      }
+
+      case "IF_FLAG": {
+        const flagJs = strOrVar(getSlot(slots, "flag", "name", "cond"));
+        const labelRaw = getSlot(slots, "label", "text", "choice");
+        const targetRaw = getSlot(slots, "target", "scene", "to");
+        const setFlagRaw = getSlot(slots, "setFlag", "set");
+        const labelJs = labelRaw ? valOrLit(labelRaw) : flagJs;
+        const targetJs = targetRaw ? strOrVar(targetRaw) : "undefined";
+        const setFlagJs = setFlagRaw ? strOrVar(setFlagRaw) : "undefined";
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__story.ifChoice(${flagJs}, ${labelJs}, ${targetJs}, ${setFlagJs});`, srcLine);
+        break;
+      }
+
+      // ---- Data / Pipeline ----
+      case "DATA_LOAD": {
+        const nameRaw = getSlot(slots, "name", "table", "dataset");
+        const rowsRaw = getSlot(slots, "rows", "data", "values", "source");
+        const colsRaw = getSlot(slots, "columns", "cols");
+        const nameJs = strOrVar(nameRaw, JSON.stringify("data"));
+        let rowsJs = "[]";
+        if (rowsRaw) {
+          const rt = rowsRaw.trim();
+          if (rt.startsWith("[") || rt.startsWith("{") || rt.startsWith('"') || rt.startsWith("'")) {
+            rowsJs = expr(rt);
+          } else if (declaredVars.has(rt)) {
+            rowsJs = expr(rt);
+          } else {
+            rowsJs = JSON.stringify(rt);
+          }
+        }
+        const colsJs = colsRaw
+          ? colsRaw.trim().startsWith("[") || colsRaw.trim().startsWith('"') || colsRaw.trim().startsWith("'")
+            ? expr(colsRaw)
+            : JSON.stringify(colsRaw.trim())
+          : "undefined";
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__pipe = __data.load(${nameJs}, ${rowsJs}, ${colsJs});`, srcLine);
+        break;
+      }
+
+      case "DATA_ADD_ROW": {
+        const tableRaw = getSlot(slots, "table", "name");
+        const tableJs = isPipeline && !tableRaw ? "__pipe" : tableRaw ? strOrVar(tableRaw) : "__pipe";
+        const rowRaw = getSlot(slots, "row", "values", "data", "expr");
+        let rowJs = "{}";
+        if (rowRaw) {
+          const rt = rowRaw.trim();
+          if (rt.startsWith("{") || rt.startsWith("[") || rt.startsWith('"') || rt.startsWith("'")) {
+            rowJs = expr(rt);
+          } else {
+            rowJs = JSON.stringify(rt);
+          }
+        }
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__pipe = __data.addRow(${tableJs}, ${rowJs});`, srcLine);
+        break;
+      }
+
+      case "DATA_FILTER": {
+        const tableRaw = getSlot(slots, "table", "name");
+        const tableJs = tableRaw ? strOrVar(tableRaw) : "__pipe";
+        const condRaw = getSlot(slots, "cond", "condition", "where");
+        const fieldRaw = getSlot(slots, "field", "column", "col");
+        const opRaw = getSlot(slots, "op", "operator");
+        const valueRaw = getSlot(slots, "value", "val");
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        if (condRaw) {
+          emit(`${pad()}__pipe = __data.filter(${tableJs}, ${JSON.stringify(condRaw.trim())});`, srcLine);
+        } else if (fieldRaw && opRaw && valueRaw) {
+          emit(
+            `${pad()}__pipe = __data.filter(${tableJs}, ${JSON.stringify(fieldRaw.trim())}, ${JSON.stringify(opRaw.trim())}, ${valOrLit(valueRaw)});`,
+            srcLine
+          );
+        } else if (fieldRaw) {
+          emit(`${pad()}__pipe = __data.filter(${tableJs}, ${JSON.stringify(fieldRaw.trim())});`, srcLine);
+        } else {
+          emit(`${pad()}__pipe = __data.filter(${tableJs});`, srcLine);
+        }
+        break;
+      }
+
+      case "DATA_SORT": {
+        const tableRaw = getSlot(slots, "table", "name");
+        const tableJs = tableRaw ? strOrVar(tableRaw) : "__pipe";
+        const fieldRaw = getSlot(slots, "field", "column", "col", "by");
+        const dirRaw = getSlot(slots, "dir", "direction", "order");
+        const dirJs = dirRaw ? strOrVar(dirRaw) : JSON.stringify("asc");
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__pipe = __data.sort(${tableJs}, ${strOrVar(fieldRaw)}, ${dirJs});`, srcLine);
+        break;
+      }
+
+      case "DATA_AGGREGATE": {
+        const tableRaw = getSlot(slots, "table", "name");
+        const tableJs = tableRaw ? strOrVar(tableRaw) : "__pipe";
+        const opRaw = getSlot(slots, "op", "agg", "fn", "func") || rule.op || (rule.pattern ? rule.pattern.trim().split(/\s+/)[0] : "count");
+        const fieldRaw = getSlot(slots, "field", "column", "col");
+        const titleRaw = getSlot(slots, "title", "label");
+        const titleJs = titleRaw ? valOrLit(titleRaw) : "undefined";
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__data.aggregate(${tableJs}, ${strOrVar(opRaw, JSON.stringify("count"))}, ${strOrVar(fieldRaw, JSON.stringify(""))}, ${titleJs});`, srcLine);
+        break;
+      }
+
+      case "RENDER_TABLE": {
+        const tableRaw = getSlot(slots, "table", "name");
+        const tableJs = tableRaw ? strOrVar(tableRaw) : "__pipe";
+        const titleRaw = getSlot(slots, "title", "label");
+        const titleJs = titleRaw ? valOrLit(titleRaw) : "undefined";
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__pipe = __data.table(${tableJs}, ${titleJs});`, srcLine);
+        break;
+      }
+
+      case "RENDER_BAR_CHART": {
+        const tableRaw = getSlot(slots, "table", "name");
+        const tableJs = tableRaw ? strOrVar(tableRaw) : "__pipe";
+        const xRaw = getSlot(slots, "x", "xKey", "label", "labels");
+        const yRaw = getSlot(slots, "y", "yKey", "value", "values");
+        const titleRaw = getSlot(slots, "title");
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(
+          `${pad()}__pipe = __data.barChart(${tableJs}, ${xRaw ? strOrVar(xRaw) : "undefined"}, ${yRaw ? strOrVar(yRaw) : "undefined"}, ${titleRaw ? valOrLit(titleRaw) : "undefined"});`,
+          srcLine
+        );
+        break;
+      }
+
+      // ---- Music / Audio ----
+      case "SET_TEMPO": {
+        const bpmJs = expr(getSlot(slots, "bpm", "tempo", "value"));
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__audio.tempo(${bpmJs});`, srcLine);
+        break;
+      }
+
+      case "PLAY_NOTE": {
+        const pitchJs = strOrVar(getSlot(slots, "pitch", "note"), JSON.stringify("C4"));
+        const beatsRaw = getSlot(slots, "beats", "duration", "len");
+        const beatsJs = beatsRaw ? expr(beatsRaw) : "1";
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__audio.note(${pitchJs}, ${beatsJs});`, srcLine);
+        break;
+      }
+
+      case "PLAY_CHORD": {
+        const pitchesRaw = getSlot(slots, "pitches", "notes", "chord");
+        const pitchesJs = pitchesRaw
+          ? pitchesRaw.trim().startsWith("[")
+            ? expr(pitchesRaw)
+            : strOrVar(pitchesRaw)
+          : JSON.stringify("C4 E4 G4");
+        const beatsRaw = getSlot(slots, "beats", "duration", "len");
+        const beatsJs = beatsRaw ? expr(beatsRaw) : "1";
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__audio.chord(${pitchesJs}, ${beatsJs});`, srcLine);
+        break;
+      }
+
+      case "PLAY_DRUM": {
+        const drumJs = strOrVar(getSlot(slots, "drum", "kind", "sound", "name"), JSON.stringify("kick"));
+        const beatsRaw = getSlot(slots, "beats", "duration", "len");
+        const beatsJs = beatsRaw ? expr(beatsRaw) : "0.5";
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__audio.drum(${drumJs}, ${beatsJs});`, srcLine);
+        break;
+      }
+
+      case "REST": {
+        const beatsRaw = getSlot(slots, "beats", "duration", "len");
+        const beatsJs = beatsRaw ? expr(beatsRaw) : "1";
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__audio.rest(${beatsJs});`, srcLine);
+        break;
+      }
+
+      case "LOOP_PATTERN": {
+        const countRaw = getSlot(slots, "count", "times");
+        if (countRaw) {
+          const iterVar = `__r${repeatCounter++}`;
+          emit(`${pad()}__line = ${srcLine};`, srcLine);
+          emit(`${pad()}for (let ${iterVar} = 0; ${iterVar} < (${expr(countRaw)}); ${iterVar}++) {`, srcLine);
+          pushBlock("LOOP_PATTERN");
+          emit(`${pad()}__step(${srcLine});`, srcLine);
+        } else {
+          const flagRaw = getSlot(slots, "flag", "value", "enabled");
+          const flagJs = flagRaw ? (/^(off|false|no|0)$/i.test(flagRaw.trim()) ? "false" : "true") : "true";
+          emit(`${pad()}__line = ${srcLine};`, srcLine);
+          emit(`${pad()}__audio.loop(${flagJs});`, srcLine);
+        }
+        break;
+      }
+
+      // ---- Rules / Reactive State Machine ----
+      case "DEFINE_STATE": {
+        const nameJs = strOrVar(getSlot(slots, "name", "state"), JSON.stringify("state"));
+        const valRaw = getSlot(slots, "value", "initial", "expr");
+        const valJs = valRaw ? valOrLit(valRaw) : "null";
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__rules.state(${nameJs}, ${valJs});`, srcLine);
+        break;
+      }
+
+      case "TRANSITION_STATE": {
+        const nameJs = strOrVar(getSlot(slots, "name", "state"));
+        const valJs = valOrLit(getSlot(slots, "value", "to", "next", "expr"));
+        const msgRaw = getSlot(slots, "message", "msg", "label");
+        const msgJs = msgRaw ? valOrLit(msgRaw) : "undefined";
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__rules.transition(${nameJs}, ${valJs}, ${msgJs});`, srcLine);
+        break;
+      }
+
+      case "ON_TRIGGER": {
+        const evtJs = strOrVar(getSlot(slots, "event", "trigger", "when"));
+        const stateKeyRaw = getSlot(slots, "name", "state");
+        const stateValRaw = getSlot(slots, "value", "to");
+        const msgRaw = getSlot(slots, "message", "msg");
+        const actionRaw = getSlot(slots, "action", "do", "then", "label");
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        if (stateKeyRaw && stateValRaw !== "") {
+          const valJs = valOrLit(stateValRaw);
+          const cleanKey = stripQuotes(stateKeyRaw);
+          const labelJs = JSON.stringify(`set ${cleanKey} = ${stripQuotes(stateValRaw)}`);
+          const messageJs = msgRaw ? valOrLit(msgRaw) : labelJs;
+          emit(
+            `${pad()}__rules.on(${evtJs}, ${labelJs}, { ${JSON.stringify(cleanKey)}: ${valJs} }, ${messageJs});`,
+            srcLine
+          );
+        } else if (actionRaw) {
+          const parsed = parseTriggerAction(actionRaw, expr, declaredVars, localParams, quotePair);
+          emit(`${pad()}__rules.on(${evtJs}, ${parsed.label}, ${parsed.setStateJs}, ${parsed.messageJs});`, srcLine);
+        } else if (msgRaw) {
+          const messageJs = valOrLit(msgRaw);
+          emit(`${pad()}__rules.on(${evtJs}, ${messageJs}, null, ${messageJs});`, srcLine);
+        } else {
+          emit(`${pad()}__rules.on(${evtJs}, "triggered", null, null);`, srcLine);
+        }
+        break;
+      }
+
+      case "EMIT_EVENT": {
+        const evtJs = strOrVar(getSlot(slots, "event", "name", "trigger"));
+        emit(`${pad()}__line = ${srcLine};`, srcLine);
+        emit(`${pad()}__rules.emit(${evtJs});`, srcLine);
+        break;
+      }
+
+      case "CUSTOM_ACTION":
       case "MACRO": {
         const rawTemplate = String(rule.template ?? "");
         const isSourceMacro =
@@ -679,13 +1376,12 @@ export function compile(source, ir) {
           const expandedLines = expandedSource.replace(/\r\n/g, "\n").split("\n");
           const macroStackFloor = blockStack.length;
           for (const expandedLine of expandedLines) {
-            const err = compileLine(expandedLine, srcLine, macroDepth + 1, macroStackFloor, true);
+            const err = compileStatement(expandedLine, srcLine, macroDepth + 1, macroStackFloor, true, isPipeline);
             if (err) return err;
           }
           break;
         }
 
-        // Raw JS template fallback for programmatic JS macros
         let expanded = rawTemplate;
         for (const [k, v] of Object.entries(slots)) {
           expanded = expanded.replaceAll(`{${k}}`, expr(v));
@@ -702,23 +1398,55 @@ export function compile(source, ir) {
     return null;
   };
 
+  const compileLine = (rawLine, srcLine) => {
+    const trimmed = rawLine.trim();
+    if (!trimmed) return null;
+    if (commentPrefix && trimmed.startsWith(commentPrefix)) return null;
+
+    const leadingIndent = rawLine.slice(0, rawLine.length - rawLine.trimStart().length);
+
+    if (statementSeparator === "semicolon") {
+      const parts = splitOutsideDelimiters(trimmed, ";", quotePair);
+      if (parts.length > 1) {
+        for (const part of parts) {
+          const err = compileStatement(`${leadingIndent}${part}`, srcLine, 0, 0, false, false);
+          if (err) return err;
+        }
+        return null;
+      }
+    } else if (statementSeparator === "arrow") {
+      // Only split `->` as a pipeline separator when NO rule pattern containing `->` matches the whole line!
+      const wholeMatch = matchRules(trimmed);
+      if (!(wholeMatch && wholeMatch.pattern.includes("->"))) {
+        const parts = splitOutsideDelimiters(trimmed, "->", quotePair);
+        if (parts.length > 1) {
+          for (const part of parts) {
+            const err = compileStatement(`${leadingIndent}${part}`, srcLine, 0, 0, false, true);
+            if (err) return err;
+          }
+          return null;
+        }
+      }
+    }
+
+    return compileStatement(rawLine, srcLine, 0, 0, false, false);
+  };
+
   for (let i = 0; i < lines.length; i++) {
-    const err = compileLine(lines[i], i + 1, 0, 0, false);
+    const err = compileLine(lines[i], i + 1);
     if (err) return err;
   }
 
   // Handle unclosed blocks at EOF
-  if (blockStyle === "indent") {
-    while (blockStack.length > 0) {
-      blockStack.pop();
-      emit(`${pad()}}`, lines.length);
-    }
+  if (blockStyle === "indent" || blockStyle === "section_headers") {
+    closeAllBlocks(lines.length, 0);
   } else if (blockStack.length > 0) {
+    const closer = blockStyle === "braces" ? closeBlockToken : endKeyword;
     return fail(
       lines.length,
-      `Reached the end of your program, but ${blockStack.length} block(s) still need "${endKeyword}" to close.`,
+      `Reached the end of your program, but ${blockStack.length} block(s) still need "${closer}" to close.`,
       lines[lines.length - 1] || "",
-      `Add "${endKeyword}" on a new line at the end.`
+      `Add "${closer}" on a new line at the end.`
     );
   }
 
@@ -726,7 +1454,17 @@ export function compile(source, ir) {
   const code = jsLines.join("\n");
   try {
     // eslint-disable-next-line no-new-func
-    new Function("__print", "__step", "__canvas", "Math", `"use strict";\nlet __line = 1;\n${code}`);
+    new Function(
+      "__print",
+      "__step",
+      "__canvas",
+      "__story",
+      "__data",
+      "__audio",
+      "__rules",
+      "Math",
+      `"use strict";\nlet __line = 1;\nlet __pipe = null;\n${code}`
+    );
   } catch (err) {
     return {
       ok: false,

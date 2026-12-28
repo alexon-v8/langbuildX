@@ -1,18 +1,25 @@
 /**
- * langbuildX — Output & Canvas Panel
- * Segmented Output | Canvas | Both toggle, async Web Worker execution via
- * runInSandboxAsync(), friendly error/loop-guard cards, 2D canvas rendering,
- * and Phase 6 JS-macro trust confirmation banner (#js-macro-trust-banner).
+ * langbuildX — Adaptive Output & Capability Runtimes Panel (Phase 7)
+ * Dynamically shows/hides Output | Canvas | Both | Play Story | Data & Chart |
+ * Audio Player | Event Simulator tabs based on ir.capabilities & artifacts.
+ * Mounts zero-dependency runtimes from src/runtimes/*, cleanly destroys/stops
+ * prior instances (especially audio), and preserves #js-macro-trust-banner.
  */
 
 import { validateIR } from "../ir-schema.js";
 import { compile } from "../compiler.js";
 import { hasJsMacros } from "../storage.js";
-import { runInSandboxAsync, renderCanvasCommands } from "../sandbox.js";
+import { runInSandboxAsync } from "../sandbox.js";
+import { renderCanvasCommands } from "../runtimes/canvas-runtime.js";
+import { mountStoryRuntime } from "../runtimes/story-runtime.js";
+import { mountDataRuntime } from "../runtimes/data-runtime.js";
+import { mountAudioRuntime } from "../runtimes/audio-runtime.js";
+import { mountRulesRuntime } from "../runtimes/rules-runtime.js";
 import {
   getState,
   el,
   emit,
+  subscribe,
   scheduleSave,
   setStatus,
   showToast,
@@ -27,6 +34,56 @@ import {
 
 const dom = {};
 let onStripJsMacrosHandler = () => {};
+const mountedRuntimes = { story: null, data: null, audio: null, rules: null };
+
+function destroyRuntime(key) {
+  const inst = mountedRuntimes[key];
+  if (!inst) return;
+  try {
+    if (typeof inst.stop === "function") inst.stop();
+  } catch {}
+  try {
+    if (typeof inst.destroy === "function") inst.destroy();
+  } catch {}
+  mountedRuntimes[key] = null;
+}
+
+export function destroyAllRuntimes() {
+  destroyRuntime("audio");
+  destroyRuntime("story");
+  destroyRuntime("data");
+  destroyRuntime("rules");
+}
+
+export function syncResultTabs(ir = getState().activeIR, artifacts = getState().lastArtifacts) {
+  const caps = new Set(Array.isArray(ir?.capabilities) ? ir.capabilities : ["logic"]);
+  const hasCanvas = caps.has("canvas") || (artifacts?.canvas?.length > 0);
+  const hasStory = caps.has("story") || Boolean(artifacts?.story?.scenes?.length);
+  const hasData = caps.has("data") || Boolean(artifacts?.data?.tables?.length || artifacts?.data?.charts?.length);
+  const hasAudio = caps.has("music") || Boolean(artifacts?.audio?.events?.length);
+  const hasRules = caps.has("rules") || Boolean(artifacts?.rules?.states && Object.keys(artifacts.rules.states).length);
+
+  const visibility = {
+    output: true,
+    canvas: hasCanvas,
+    both: hasCanvas,
+    story: hasStory,
+    data: hasData,
+    audio: hasAudio,
+    rules: hasRules,
+  };
+
+  for (const btn of dom.resultModeBtns || []) {
+    const mode = btn.dataset.resultMode;
+    btn.hidden = !visibility[mode];
+  }
+
+  const current = dom.resultBody?.dataset.mode || "output";
+  if (!visibility[current]) {
+    const fallback = hasStory ? "story" : hasData ? "data" : hasAudio ? "audio" : hasRules ? "rules" : "output";
+    setResultMode(fallback);
+  }
+}
 
 export function setResultMode(mode) {
   if (dom.resultBody) dom.resultBody.dataset.mode = mode;
@@ -42,9 +99,7 @@ export function renderErrorCard({ title, message, suggestion, isStepLimit = fals
   card.setAttribute("role", "alert");
   card.appendChild(el("h3", "error-card-title", title));
   card.appendChild(el("p", "error-card-msg", message));
-  if (suggestion) {
-    card.appendChild(el("p", "error-card-hint", suggestion));
-  }
+  if (suggestion) card.appendChild(el("p", "error-card-hint", suggestion));
   dom.errorCardContainer.appendChild(card);
 }
 
@@ -58,16 +113,36 @@ export function renderOutputLines(lines) {
     return;
   }
   const frag = document.createDocumentFragment();
-  for (const line of lines) {
-    frag.appendChild(el("div", "output-line", line));
-  }
+  for (const line of lines) frag.appendChild(el("div", "output-line", line));
   dom.outputLines.appendChild(frag);
+}
+
+function mountArtifacts(artifacts) {
+  destroyAllRuntimes();
+  if (dom.storyMount) {
+    dom.storyMount.innerHTML = "";
+    mountedRuntimes.story = mountStoryRuntime(dom.storyMount, artifacts?.story || { scenes: [] });
+  }
+  if (dom.dataMount) {
+    dom.dataMount.innerHTML = "";
+    mountedRuntimes.data = mountDataRuntime(dom.dataMount, artifacts?.data || { tables: [], charts: [], aggregates: [] });
+  }
+  if (dom.audioMount) {
+    dom.audioMount.innerHTML = "";
+    mountedRuntimes.audio = mountAudioRuntime(dom.audioMount, artifacts?.audio || { tempo: 120, events: [] });
+  }
+  if (dom.rulesMount) {
+    dom.rulesMount.innerHTML = "";
+    mountedRuntimes.rules = mountRulesRuntime(dom.rulesMount, artifacts?.rules || { states: {}, triggers: [], history: [] });
+  }
 }
 
 export function clearResults() {
   const state = getState();
+  destroyAllRuntimes();
   state.errorLine = null;
   state.hasRun = false;
+  state.lastArtifacts = null;
   if (dom.errorCardContainer) dom.errorCardContainer.innerHTML = "";
   if (dom.outputLines) {
     dom.outputLines.innerHTML = `
@@ -81,6 +156,8 @@ export function clearResults() {
     `;
   }
   if (dom.canvas) renderCanvasCommands(dom.canvas, []);
+  mountArtifacts(null);
+  syncResultTabs(state.activeIR, null);
   updateEditorChrome();
 }
 
@@ -185,8 +262,15 @@ export async function runCurrentProgram() {
     return;
   }
 
+  destroyAllRuntimes();
   const result = await runInSandboxAsync(compiled.code);
-  if (dom.canvas) renderCanvasCommands(dom.canvas, result.commands);
+  const artifacts = result.artifacts || { canvas: result.commands || [] };
+  state.lastArtifacts = artifacts;
+
+  const canvasCmds = result.commands || artifacts.canvas || [];
+  if (dom.canvas) renderCanvasCommands(dom.canvas, canvasCmds);
+  mountArtifacts(artifacts);
+  syncResultTabs(state.activeIR, artifacts);
 
   if (!result.ok) {
     state.errorLine = result.error.line;
@@ -216,7 +300,7 @@ export async function runCurrentProgram() {
   updateEditorChrome();
   renderOutputLines(result.output);
 
-  if (result.commands.length > 0 && dom.resultBody.dataset.mode === "output") {
+  if (canvasCmds.length > 0 && dom.resultBody?.dataset.mode === "output") {
     setResultMode("both");
   }
 
@@ -232,6 +316,10 @@ export function initOutputPanel({ onStripJsMacros } = {}) {
   dom.errorCardContainer = document.getElementById("error-card-container");
   dom.outputLines = document.getElementById("output-lines");
   dom.canvas = document.getElementById("studio-canvas");
+  dom.storyMount = document.getElementById("story-runtime-mount");
+  dom.dataMount = document.getElementById("data-runtime-mount");
+  dom.audioMount = document.getElementById("audio-runtime-mount");
+  dom.rulesMount = document.getElementById("rules-runtime-mount");
 
   dom.jsMacroTrustBanner = document.getElementById("js-macro-trust-banner");
   dom.jsMacroTrustDesc = document.getElementById("js-macro-trust-desc");
@@ -243,6 +331,7 @@ export function initOutputPanel({ onStripJsMacros } = {}) {
     btn.addEventListener("click", () => setResultMode(btn.dataset.resultMode));
   }
 
+  subscribe("capabilities-changed", () => syncResultTabs());
   dom.jsMacroTrustBtn?.addEventListener("click", handleTrustJsMacros);
   dom.jsMacroStripBtn?.addEventListener("click", handleStripJsMacros);
 }

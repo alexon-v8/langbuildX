@@ -376,6 +376,12 @@
         <span id="block-style-badge" class="meta-badge">indent</span>
       </div>
 
+      <!-- Phase 7: Language Purpose / Capabilities Chip Bar -->
+      <div class="capability-bar" aria-label="Language purpose and capabilities">
+        <span class="capability-label">Purpose</span>
+        <div id="capability-chips" class="capability-chips"></div>
+      </div>
+
       <!-- Quick Style Bar (pinned at top of Left Pane) -->
       <div class="quick-style-bar" aria-label="Language style settings">
         <label class="style-toggle" title="Toggle whether keywords care about UPPERCASE vs lowercase">
@@ -400,6 +406,8 @@
           <select id="style-block-style" class="style-select" aria-label="Block style">
             <option value="indent">Indentation</option>
             <option value="end_keyword">End word</option>
+            <option value="braces">Braces { }</option>
+            <option value="section_headers">Section Headers [ ]</option>
           </select>
         </label>
 
@@ -414,6 +422,40 @@
             aria-label="Block end keyword"
           >
         </label>
+
+        <div class="style-field" id="style-braces-wrap" hidden>
+          <span class="style-field-label">Tokens</span>
+          <input
+            type="text"
+            id="style-open-token"
+            class="style-input style-input-xs"
+            placeholder="{"
+            spellcheck="false"
+            aria-label="Block open token"
+          >
+          <input
+            type="text"
+            id="style-close-token"
+            class="style-input style-input-xs"
+            placeholder="}"
+            spellcheck="false"
+            aria-label="Block close token"
+          >
+        </div>
+
+        <div class="style-sep-row" aria-label="Statement separator">
+          <span class="style-field-label">Separator</span>
+          <div class="sep-toggle" role="group" aria-label="Statement separator style">
+            <button type="button" class="sep-btn" data-separator="newline" aria-pressed="true">Newline</button>
+            <button type="button" class="sep-btn" data-separator="semicolon" aria-pressed="false">Semicolon ;</button>
+            <button type="button" class="sep-btn" data-separator="arrow" aria-pressed="false">Arrow -&gt;</button>
+          </div>
+        </div>
+
+        <div id="syntax-preview-badge" class="syntax-preview-box" aria-live="polite">
+          <span class="syntax-preview-label">Preview</span>
+          <code id="syntax-preview-code" class="syntax-preview-code"></code>
+        </div>
       </div>
 
       <!-- Collapsible Accordion Categories -->
@@ -503,14 +545,18 @@
 
     <div class="resize-gutter" id="gutter-right" role="separator" aria-orientation="vertical" aria-label="Resize Result pane" tabindex="0"></div>
 
-    <!-- Right Pane (30%): Result (Output / Canvas / Both) -->
+    <!-- Right Pane (30%): Result (Adaptive Capability Tabs) -->
     <section id="pane-output" class="pane pane-output" aria-labelledby="result-heading">
-      <div class="pane-header">
+      <div class="pane-header pane-header-result">
         <h2 id="result-heading" class="pane-title">Result</h2>
-        <div class="segmented" role="tablist" aria-label="Result view mode">
+        <div class="segmented segmented-wrap" role="tablist" aria-label="Result view mode">
           <button type="button" role="tab" class="seg-btn" id="view-output" data-result-mode="output" aria-selected="false">Output</button>
           <button type="button" role="tab" class="seg-btn" id="view-canvas" data-result-mode="canvas" aria-selected="false">Canvas</button>
           <button type="button" role="tab" class="seg-btn" id="view-both" data-result-mode="both" aria-selected="true">Both</button>
+          <button type="button" role="tab" class="seg-btn" id="view-story" data-result-mode="story" aria-selected="false" hidden>Play Story</button>
+          <button type="button" role="tab" class="seg-btn" id="view-data" data-result-mode="data" aria-selected="false" hidden>Data &amp; Chart</button>
+          <button type="button" role="tab" class="seg-btn" id="view-audio" data-result-mode="audio" aria-selected="false" hidden>Audio Player</button>
+          <button type="button" role="tab" class="seg-btn" id="view-rules" data-result-mode="rules" aria-selected="false" hidden>Event Simulator</button>
         </div>
       </div>
 
@@ -656,6 +702,26 @@
           <div class="canvas-frame">
             <canvas id="studio-canvas" width="320" height="240" aria-label="2D drawing output canvas"></canvas>
           </div>
+        </div>
+
+        <div id="story-section" class="result-section">
+          <div class="section-label">Interactive Story</div>
+          <div id="story-runtime-mount" class="runtime-mount"></div>
+        </div>
+
+        <div id="data-section" class="result-section">
+          <div class="section-label">Data &amp; Chart</div>
+          <div id="data-runtime-mount" class="runtime-mount"></div>
+        </div>
+
+        <div id="audio-section" class="result-section">
+          <div class="section-label">Audio Player</div>
+          <div id="audio-runtime-mount" class="runtime-mount"></div>
+        </div>
+
+        <div id="rules-section" class="result-section">
+          <div class="section-label">Event Simulator</div>
+          <div id="rules-runtime-mount" class="runtime-mount"></div>
         </div>
       </div>
     </section>
