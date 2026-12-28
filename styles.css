@@ -480,6 +480,10 @@ dialog::backdrop {
   overflow: hidden;
 }
 
+.workspace[hidden] {
+  display: none !important;
+}
+
 .pane {
   display: flex;
   flex-direction: column;
