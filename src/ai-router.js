@@ -24,7 +24,10 @@ export const VALID_BRAINS = Object.freeze([
   "gemma-offline",
   "local",
   "custom",
+  "bridge",
 ]);
+
+export const FORGE_BRIDGE_URL = "http://127.0.0.1:8787";
 
 export const LOCAL_DISCOVERY_URLS = Object.freeze([
   "http://127.0.0.1:8080/v1",
@@ -150,6 +153,10 @@ export function resolveActiveProvider({
     return "custom";
   }
 
+  if (mode === "bridge") {
+    return "bridge";
+  }
+
   return "none";
 }
 
@@ -187,6 +194,9 @@ export function formatBrainLabel({
   if (resolved === "custom") {
     return "☁️ Custom API";
   }
+  if (resolved === "bridge") {
+    return "🔗 Forge Bridge";
+  }
   return "AI: Sign in or Download";
 }
 
@@ -219,6 +229,77 @@ export async function discoverLocalServers({ timeoutMs = 900 } = {}) {
     return results.filter(Boolean);
   } catch {
     return [];
+  }
+}
+
+/**
+ * Explicitly probe the optional local Forge Bridge SSE server (`GET /health`).
+ * MUST ONLY be called on user opt-in, NEVER automatically on boot.
+ */
+export async function discoverForgeBridge({
+  bridgeUrl = FORGE_BRIDGE_URL,
+  timeoutMs = 600,
+  fetchFn = aiFetch,
+} = {}) {
+  const cleanUrl = String(bridgeUrl || FORGE_BRIDGE_URL).trim().replace(/\/+$/, "");
+  const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 600;
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timerId = controller
+    ? setTimeout(() => {
+        try {
+          controller.abort();
+        } catch {
+          // Ignore abort errors.
+        }
+      }, timeout)
+    : null;
+
+  const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+  try {
+    const fn = typeof fetchFn === "function" ? fetchFn : globalThis.fetch;
+    if (typeof fn !== "function") {
+      return { ok: false, url: cleanUrl, latencyMs: 0, error: "Fetch API unavailable." };
+    }
+    const res = await fn(`${cleanUrl}/health`, {
+      method: "GET",
+      signal: controller ? controller.signal : undefined,
+    });
+    const endedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const latencyMs = Math.max(0, Math.round(endedAt - startedAt));
+    if (!res || !res.ok) {
+      return {
+        ok: false,
+        url: cleanUrl,
+        latencyMs,
+        error: `Forge Bridge returned HTTP ${res?.status ?? 0}.`,
+      };
+    }
+    let info = null;
+    try {
+      info = await res.json();
+    } catch {
+      info = {};
+    }
+    return {
+      ok: true,
+      url: cleanUrl,
+      latencyMs,
+      info: info && typeof info === "object" ? info : {},
+    };
+  } catch (err) {
+    const endedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const latencyMs = Math.max(0, Math.round(endedAt - startedAt));
+    const isAbort = err?.name === "AbortError";
+    return {
+      ok: false,
+      url: cleanUrl,
+      latencyMs,
+      error: isAbort
+        ? `Forge Bridge health check timed out after ${timeout}ms.`
+        : err?.message || "Forge Bridge unreachable.",
+    };
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
   }
 }
 
@@ -413,6 +494,17 @@ export async function runChat({
       signal,
       onToken,
     });
+  }
+
+  if (provider === "bridge") {
+    return {
+      ok: false,
+      provider: "bridge",
+      model: "forge-bridge",
+      text: "",
+      toolCalls: [],
+      error: "Forge Bridge streams via POST /forge. Use runForgeAgent() with bridge mode.",
+    };
   }
 
   return runOpenAICompatibleChat({

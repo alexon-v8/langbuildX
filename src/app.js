@@ -6,6 +6,7 @@
  */
 
 import { createEmptySkeleton } from "./lang-host.js";
+import { INSPIRATION_PROMPTS } from "./forge-agent.js";
 import { STORAGE_KEY, loadWorkspaceState, exportLangpack, parseLangpack, exportStandaloneHTML } from "./storage.js";
 import { isNative, openFile, listenOpenLangpack } from "./platform.js";
 import {
@@ -27,7 +28,7 @@ import { initLanguageGuide, renderLanguageGuide } from "./ui/language-guide.js";
 import { initEditorPanel, updateEditorChrome, syncJsonAndTests, resetTestsPanel, getEditorValue, setEditorValue, getEditorEl, runAllTests } from "./ui/editor-panel.js";
 import { initOutputPanel, runCurrentProgram, clearResults, renderErrorCard, syncBundleTrustBanner, syncResultTabs, stopActiveSession } from "./ui/output-panel.js";
 import { initEngineDrawer } from "./ui/engine-drawer.js";
-import { initAiPanel, setAiPanelOpen, toggleAiPanel, resetAiUiOnReset } from "./ui/ai-panel.js";
+import { initAiPanel, setAiPanelOpen, toggleAiPanel, resetAiUiOnReset, openForgeWithPrompt, syncUndoBars } from "./ui/ai-panel.js";
 import { createCommandPalette } from "./ui/command-palette.js";
 import {
   initProIde,
@@ -48,7 +49,6 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const state = getState();
-const FORGE_NOTICE = "Forge Agent is coming soon. Open a .lbx language pack or create an Empty Skeleton in Pro IDE to get started.";
 
 function applyTheme(theme) {
   const safe = writeTheme(theme);
@@ -152,6 +152,7 @@ function clearWorkspaceToLauncher() {
   state.lastOutput = [];
   state.lastCanvasCommands = [];
   state.lastViews = [];
+  state.ai.undoSnapshot = null;
   setEditorValue("");
   if ($("lang-name-input")) $("lang-name-input").value = "";
   resetAiUiOnReset();
@@ -159,7 +160,102 @@ function clearWorkspaceToLauncher() {
   syncBundleTrustBanner();
   renderLanguageGuide();
   applyWorkspaceView();
+  syncUndoBars();
   setStatus("Ready", "ready");
+}
+
+function cloneJson(value) {
+  if (value === null || value === undefined) return value;
+  try {
+    return structuredClone(value);
+  } catch {
+    return JSON.parse(JSON.stringify(value));
+  }
+}
+
+async function applyForgeResult(result) {
+  if (!result?.bundle) {
+    showToast("Forge result did not include a valid language bundle.", "error");
+    return;
+  }
+
+  // Save exact previous workspace/VFS snapshot for 1-click Undo Last Forge.
+  state.ai.undoSnapshot = {
+    bundle: state.bundle ? cloneJson(state.bundle) : null,
+    bundleTrusted: state.bundleTrusted,
+    entryCode: state.bundle ? getEditorValue() : "",
+    vfsFiles: state.vfs?.files ? cloneJson(state.vfs.files) : null,
+    workspaceMode: state.workspaceMode,
+    label: result.bundle.manifest?.name || "Forged Language",
+  };
+
+  const nextBundle = cloneJson(result.bundle);
+  if (result.stagingVfs?.files) {
+    const mergedFiles = { ...(nextBundle.files || {}) };
+    for (const [p, entry] of Object.entries(result.stagingVfs.files)) {
+      if (entry && typeof entry.content === "string") {
+        mergedFiles[p] = entry.content;
+      } else if (typeof entry === "string") {
+        mergedFiles[p] = entry;
+      }
+    }
+    nextBundle.files = mergedFiles;
+  }
+
+  const entryFile = nextBundle.manifest?.entryFile || `main.${nextBundle.manifest?.fileExt || "txt"}`;
+  const entryCode = nextBundle.files?.[entryFile] ?? "";
+  loadBundle(nextBundle, {
+    trusted: true,
+    openInPro: false,
+    save: true,
+    code: entryCode,
+  });
+
+  if (state.workspaceMode === "pro") {
+    syncProIde({ fromSimpleCode: true });
+  }
+  syncUndoBars();
+  showToast(`Applied ${nextBundle.manifest?.name || "forged language"} to workspace.`, "success");
+
+  try {
+    await runCurrentProgram();
+  } catch (err) {
+    console.warn("Auto-run after forge failed:", err);
+  }
+}
+
+function undoLastForge() {
+  const snap = state.ai.undoSnapshot;
+  if (!snap) return;
+  state.ai.undoSnapshot = null;
+
+  if (!snap.bundle) {
+    clearWorkspaceToLauncher();
+    showToast("Undid last forge — restored blank-slate launcher.", "info");
+    return;
+  }
+
+  const prevBundle = cloneJson(snap.bundle);
+  if (snap.vfsFiles) {
+    const restoredFiles = { ...(prevBundle.files || {}) };
+    for (const [p, entry] of Object.entries(snap.vfsFiles)) {
+      if (entry && typeof entry.content === "string") {
+        restoredFiles[p] = entry.content;
+      } else if (typeof entry === "string") {
+        restoredFiles[p] = entry;
+      }
+    }
+    prevBundle.files = restoredFiles;
+  }
+
+  loadBundle(prevBundle, {
+    trusted: snap.bundleTrusted !== false,
+    openInPro: snap.workspaceMode === "pro",
+    save: true,
+    code: snap.entryCode ?? null,
+  });
+  syncUndoBars();
+  showToast("Undid last forge — previous workspace restored.", "info");
 }
 
 function handleExportResult(res, okStatus, okToast, fallbackErr) {
@@ -223,19 +319,54 @@ function setupSaveExportDropdown() {
   $("reset-demo-btn")?.addEventListener("click", () => { setOpen(false); const d = $("reset-confirm-dialog"); if (d && !d.open) d.showModal(); });
 }
 
+const INSPIRATION_TITLES = [
+  "Genetics / DNA",
+  "2D Game Script",
+  "Chemistry",
+  "Digital Logic",
+];
+
 function setupBlankSlateLauncher() {
   const form = $("launcher-prompt-form");
   const input = $("launcher-prompt-input");
   const notice = $("launcher-forge-notice");
-  form?.addEventListener("submit", (e) => {
+  const chipsContainer = $("launcher-inspiration-chips");
+
+  if (chipsContainer) {
+    chipsContainer.replaceChildren();
+    INSPIRATION_PROMPTS.forEach((promptText, idx) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "launcher-inspiration-chip";
+      const title = document.createElement("span");
+      title.className = "launcher-inspiration-chip-title";
+      title.textContent = INSPIRATION_TITLES[idx] || `Idea ${idx + 1}`;
+      const desc = document.createElement("span");
+      desc.className = "launcher-inspiration-chip-desc";
+      desc.textContent = promptText;
+      chip.append(title, desc);
+      chip.addEventListener("click", () => {
+        if (input) {
+          input.value = promptText;
+          input.focus();
+        }
+        if (notice) notice.hidden = true;
+      });
+      chipsContainer.appendChild(chip);
+    });
+  }
+
+  form?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const text = input?.value.trim() || "";
-    if (notice) {
-      notice.textContent = text ? `${FORGE_NOTICE} (Saved prompt: "${text.slice(0, 120)}")` : FORGE_NOTICE;
-      notice.hidden = false;
+    if (!text) {
+      input?.focus();
+      return;
     }
-    showToast("Forge Agent wires up in the next phase.", "info");
+    if (notice) notice.hidden = true;
+    await openForgeWithPrompt(text);
   });
+
   $("launcher-open-lbx-btn")?.addEventListener("click", triggerImportLbx);
   $("launcher-new-skeleton-btn")?.addEventListener("click", createAndOpenSkeleton);
   $("brand-home-btn")?.addEventListener("click", () => {
@@ -285,7 +416,11 @@ function init() {
     onInspectInProIde: () => { applyWorkspaceMode("pro"); openFileInProIde("lang/compiler.js"); },
     onAfterRun: () => { if (state.workspaceMode === "pro") syncProIde({ fromSimpleCode: false }); },
   });
-  initAiPanel({ onSwitchMobileOutput: () => switchMobilePane("output") });
+  initAiPanel({
+    onSwitchMobileOutput: () => switchMobilePane("output"),
+    onApplyForge: applyForgeResult,
+    onUndoForge: undoLastForge,
+  });
   setupSaveExportDropdown();
   setupDragAndDrop();
   bindResizeGutters();
@@ -302,7 +437,7 @@ function init() {
   }
 
   const openEngineSettings = () => { const d = $("engine-drawer"); if (d && !d.open) d.showModal(); };
-  const openAiPanel = () => { if (state.workspaceMode === "pro") applyWorkspaceMode("simple", { persist: false }); setAiPanelOpen(true); };
+  const openAiPanel = () => { setAiPanelOpen(true); };
   const runAndSync = async () => { await runCurrentProgram(); if (state.workspaceMode === "pro") syncProIde({ fromSimpleCode: true }); };
 
   initProIde({

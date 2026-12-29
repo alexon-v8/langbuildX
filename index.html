@@ -495,6 +495,11 @@
         </div>
       </form>
 
+      <div id="launcher-inspiration-wrap" class="launcher-inspiration-wrap">
+        <span class="launcher-inspiration-label">Try describing:</span>
+        <div id="launcher-inspiration-chips" class="launcher-inspiration-chips" aria-label="Inspiration prompts"></div>
+      </div>
+
       <div id="launcher-forge-notice" class="launcher-forge-notice" role="status" aria-live="polite" hidden></div>
 
       <div class="launcher-secondary-actions">
@@ -629,90 +634,13 @@
         </div>
       </div>
 
-      <!-- Collapsible Forge Agent Panel -->
-      <aside id="ai-architect-panel" class="ai-panel" data-open="false" aria-label="Forge Agent" inert>
-        <div class="ai-panel-clip">
-          <div class="ai-panel-inner">
-            <div class="ai-panel-header">
-              <div class="ai-panel-title-group">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ai-sparkle-icon">
-                  <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
-                </svg>
-                <span class="ai-panel-title">Forge Agent</span>
-                <button
-                  type="button"
-                  id="ai-brain-pill"
-                  class="ai-brain-pill"
-                  data-brain="auto"
-                  title="Switch active AI brain in Engine Settings"
-                  aria-label="Active AI brain. Click to switch."
-                >AI: Sign in or Download</button>
-                <kbd id="ai-shortcut-hint" class="ai-kbd-hint">Ctrl+Shift+A</kbd>
-              </div>
-              <button type="button" id="ai-panel-close-btn" class="icon-btn icon-btn-sm" aria-label="Close Forge Agent panel" title="Close (Esc)">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                  <path d="M18 6L6 18M6 6l12 12"/>
-                </svg>
-              </button>
-            </div>
-
-            <div id="ai-local-ready-banner" class="ai-local-ready-banner" role="status" aria-live="polite" hidden>
-              <span id="ai-local-ready-text" class="ai-local-ready-text">Local Neural AI Ready — Switch to Neural?</span>
-              <div class="ai-local-ready-actions">
-                <button type="button" id="ai-switch-local-btn" class="ai-switch-local-btn">Switch</button>
-                <button type="button" id="ai-local-banner-dismiss" class="ai-undo-dismiss" aria-label="Dismiss local AI suggestion" title="Dismiss">×</button>
-              </div>
-            </div>
-
-            <div id="ai-empty-state" class="ai-empty-state" hidden>
-              <p class="ai-empty-title" id="ai-empty-title">Choose your AI engine</p>
-              <p class="ai-empty-desc" id="ai-empty-desc">Sign in with Puter to unlock free frontier AI online — or download Offline Gemma 4 E2B.</p>
-              <div class="ai-empty-actions">
-                <button type="button" id="ai-signin-puter-btn" class="engine-btn-primary">Sign in with Puter</button>
-                <button type="button" id="ai-download-gemma-btn" class="secondary-btn">Offline Gemma 4 E2B</button>
-                <button type="button" id="ai-connect-engine-btn" class="secondary-btn">Engine Settings</button>
-              </div>
-            </div>
-
-            <div id="ai-connected-state" class="ai-connected-state">
-              <div class="ai-form">
-                <textarea
-                  id="ai-prompt-input"
-                  class="ai-prompt-input"
-                  rows="2"
-                  placeholder="Describe any language you want Forge Agent to build…"
-                  aria-label="Describe a language for Forge Agent"
-                ></textarea>
-                <div class="ai-form-actions">
-                  <button type="button" id="ai-submit-btn" class="engine-btn-primary">Ask Forge Agent</button>
-                </div>
-              </div>
-
-              <div id="ai-step-tracker" class="ai-step-tracker" role="status" aria-live="polite" hidden></div>
-              <div id="ai-preview-card" class="ai-preview-card" hidden></div>
-
-              <div id="ai-error-card" class="ai-error-card" role="alert" hidden>
-                <div class="ai-error-head">
-                  <span class="ai-error-title">Forge Agent Status</span>
-                </div>
-                <p id="ai-error-message" class="ai-error-message"></p>
-                <div class="ai-error-actions">
-                  <button type="button" id="ai-retry-btn" class="secondary-btn">Retry</button>
-                </div>
-                <details id="ai-error-details-wrap" class="ai-error-details-wrap" hidden>
-                  <summary>Technical details</summary>
-                  <pre id="ai-error-details" class="ai-error-details"></pre>
-                </details>
-              </div>
-            </div>
-          </div>
-        </div>
-      </aside>
-
       <!-- Undo Bar -->
       <div id="ai-undo-bar" class="ai-undo-bar" role="status" aria-live="polite" hidden>
-        <span class="ai-undo-text">Changes applied</span>
-        <button type="button" id="ai-undo-btn" class="ai-undo-btn">Undo</button>
+        <span class="ai-undo-text" id="ai-undo-text">Forge applied</span>
+        <div class="ai-undo-actions">
+          <button type="button" id="ai-undo-btn" class="ai-undo-btn">Undo Last Forge</button>
+          <button type="button" id="ai-undo-dismiss" class="ai-undo-dismiss" aria-label="Dismiss undo bar" title="Dismiss">×</button>
+        </div>
       </div>
 
       <!-- .lbx Bundle Trust Confirmation Banner -->
@@ -771,6 +699,107 @@
 
   <!-- Pro IDE Workbench Shell (mounted by src/ui/pro-ide.js) -->
   <section id="pro-ide-shell" class="pro-ide-shell" hidden aria-label="Pro IDE Workspace"></section>
+
+  <!-- Global Conversational Forge Agent Drawer (works in Launcher, Simple Mode & Pro IDE) -->
+  <div id="ai-drawer-backdrop" class="ai-drawer-backdrop" hidden aria-hidden="true"></div>
+  <aside id="ai-architect-panel" class="ai-panel ai-panel-drawer" data-open="false" aria-label="Forge Agent" inert>
+    <div class="ai-panel-inner">
+      <div class="ai-panel-header">
+        <div class="ai-panel-title-group">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ai-sparkle-icon">
+            <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
+          </svg>
+          <span class="ai-panel-title">Forge Agent</span>
+          <button
+            type="button"
+            id="ai-brain-pill"
+            class="ai-brain-pill"
+            data-brain="auto"
+            title="Switch active AI brain in Engine Settings"
+            aria-label="Active AI brain. Click to switch."
+          >AI: Sign in or Download</button>
+          <kbd id="ai-shortcut-hint" class="ai-kbd-hint">Ctrl+Shift+A</kbd>
+        </div>
+        <button type="button" id="ai-panel-close-btn" class="icon-btn icon-btn-sm" aria-label="Close Forge Agent panel" title="Close (Esc)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <div id="ai-local-ready-banner" class="ai-local-ready-banner" role="status" aria-live="polite" hidden>
+        <span id="ai-local-ready-text" class="ai-local-ready-text">Local Neural AI Ready — Switch to Neural?</span>
+        <div class="ai-local-ready-actions">
+          <button type="button" id="ai-switch-local-btn" class="ai-switch-local-btn">Switch</button>
+          <button type="button" id="ai-local-banner-dismiss" class="ai-undo-dismiss" aria-label="Dismiss local AI suggestion" title="Dismiss">×</button>
+        </div>
+      </div>
+
+      <div id="ai-panel-undo-bar" class="ai-undo-bar ai-panel-undo-bar" role="status" aria-live="polite" hidden>
+        <span class="ai-undo-text" id="ai-panel-undo-text">Last forge applied</span>
+        <div class="ai-undo-actions">
+          <button type="button" id="ai-panel-undo-btn" class="ai-undo-btn">Undo Last Forge</button>
+        </div>
+      </div>
+
+      <div class="ai-panel-scroll">
+        <div id="ai-empty-state" class="ai-empty-state" hidden>
+          <p class="ai-empty-title" id="ai-empty-title">Choose your AI engine</p>
+          <p class="ai-empty-desc" id="ai-empty-desc">Sign in with Puter to unlock free frontier AI online — or download Offline Gemma 4 E2B.</p>
+          <div id="ai-pending-prompt-note" class="ai-pending-prompt-note" hidden></div>
+          <div class="ai-empty-actions">
+            <button type="button" id="ai-signin-puter-btn" class="engine-btn-primary">Sign in with Puter</button>
+            <button type="button" id="ai-download-gemma-btn" class="secondary-btn">Offline Gemma 4 E2B</button>
+            <button type="button" id="ai-connect-engine-btn" class="secondary-btn">Engine Settings</button>
+          </div>
+        </div>
+
+        <div id="ai-connected-state" class="ai-connected-state">
+          <div id="ai-context-badge" class="ai-context-badge" hidden></div>
+
+          <details id="ai-step-tracker" class="ai-step-tracker ai-timeline-details" open hidden>
+            <summary class="ai-timeline-summary">
+              <span id="ai-step-summary-label" class="ai-step-summary-label">Forge Activity</span>
+              <span id="ai-step-summary-count" class="ai-step-summary-count">0 steps</span>
+            </summary>
+            <ol id="ai-timeline-list" class="ai-timeline-list" role="log" aria-live="polite"></ol>
+          </details>
+
+          <div id="ai-clarification-card" class="ai-clarification-card" role="region" aria-label="Clarification needed" hidden></div>
+
+          <div id="ai-preview-card" class="ai-preview-card" role="region" aria-label="Forge diff and apply preview" hidden></div>
+
+          <div id="ai-error-card" class="ai-error-card" role="alert" hidden>
+            <div class="ai-error-head">
+              <span class="ai-error-title" id="ai-error-title">Forge Agent Status</span>
+            </div>
+            <p id="ai-error-message" class="ai-error-message"></p>
+            <div class="ai-error-actions">
+              <button type="button" id="ai-retry-btn" class="secondary-btn">Retry</button>
+            </div>
+            <details id="ai-error-details-wrap" class="ai-error-details-wrap" hidden>
+              <summary>Technical details</summary>
+              <pre id="ai-error-details" class="ai-error-details"></pre>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <div class="ai-form ai-panel-composer">
+        <textarea
+          id="ai-prompt-input"
+          class="ai-prompt-input"
+          rows="3"
+          placeholder="Describe any language to build — or ask to evolve the current one…"
+          aria-label="Describe a language for Forge Agent"
+        ></textarea>
+        <div class="ai-form-actions">
+          <button type="button" id="ai-cancel-btn" class="secondary-btn ai-cancel-btn" hidden>Cancel</button>
+          <button type="button" id="ai-submit-btn" class="engine-btn-primary ai-submit-btn">Ask Forge Agent</button>
+        </div>
+      </div>
+    </div>
+  </aside>
 
   <!-- Non-blocking Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>

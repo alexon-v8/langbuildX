@@ -333,7 +333,7 @@ langbuildX/
 │   ├── ai-offline-gemma.js       # Offline Gemma 4 E2B/E4B (WebGPU, OPFS stream, tool fallback)
 │   ├── ai-connector.js           # OpenAI-compatible HTTP client & local command builder
 │   ├── ai-router.js              # Auto-switching router (v2), unified runChat & explicit scan
-│   ├── ai-agent.js               # Forge Agent placeholder interface
+│   ├── forge-agent.js            # Skill-driven Language Forge Agent (staging VFS & Worker QA)
 │   └── ui/
 │       ├── language-guide.js     # Dynamic manifest-driven Language Guide & snippets
 │       ├── editor-panel.js       # Code editor, line numbers, highlights & Auto-Tests strip

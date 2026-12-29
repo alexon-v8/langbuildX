@@ -106,7 +106,11 @@ const state = {
     running: false,
     abortController: null,
     lastPrompt: "",
+    pendingPrompt: "",
     dismissedLocalBanner: false,
+    undoSnapshot: null,
+    pendingForge: null,
+    timeline: [],
   },
 };
 
