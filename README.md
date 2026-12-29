@@ -252,6 +252,17 @@ Open **Engine** in the Top Bar to manage all three tabs under the smart **`auto`
 ### 3. Advanced (Custom AI / Local Bridge) — `src/ai-connector.js`
 - Connect any OpenAI-compatible local or cloud server (`Ollama`, `LM Studio`, `llama-server`, `OpenRouter`, `NVIDIA NIM`, `DeepSeek`), click **Scan Local Servers** on demand, view copyable Hugging Face `.gguf` commands, and keep API keys session-only (`sessionStorage`) unless **"Remember key in this browser"** is checked.
 
+### 4. Skill-Driven Language Forge Agent (`src/forge-agent.js` & `skills/`)
+Describe any language in plain English from the Blank-Slate Launcher or AI Architect drawer (e.g., genetics DNA/Punnett squares, 2D interactive game scripting, chemistry stoichiometry, digital logic gates):
+- **Progressive-Disclosure Skills (`skills/`):** Five modular `SKILL.md` guides (`requirements-architect`, `compiler-engineer`, `domain-runtime-builder`, `ide-integrator`, `qa-verifier`) loaded on demand via `load_skill`.
+- **Staging VFS & Isolated Worker Verification:** Every build runs in a cloned staging VFS (`write_files`, `read_file`, `compile_and_test`), enforcing `0` test failures inside the isolated Web Worker before `complete_forge` is accepted (with up to 4 self-repair turns).
+- **Adaptive Execution:** Uses batched tool-calling on frontier Online/Custom models and a compact file-by-file phased loop on Offline Gemma 4 E2B/E4B.
+- **Interactive & Safe UX:** Supports optional `ask_clarification` quick-pick cards (with **Skip & use best defaults**), **Cancel** (`AbortController`), a **Multi-File Diff & Apply** card (**Apply to Workspace** / **Discard**), 1-click **Undo Last Forge**, and iterative evolution of already-loaded languages.
+- **Optional Local Antigravity SDK / ADK Bridges (`scripts/`):**
+  - `python3 scripts/antigravity-forge-bridge.py` (Python **Google Antigravity SDK**)
+  - `node scripts/adk-forge-bridge.mjs` (Node.js **@google/adk**)
+  Both read the same `skills/` directory and stream SSE events on `POST http://127.0.0.1:8787/forge` (`GET /health` for status).
+
 ---
 
 ## Simple Mode vs Pro IDE Mode
@@ -320,6 +331,15 @@ langbuildX/
 ├── index.html                    # App shell, Blank-Slate Launcher, 3-tab Engine drawer & dialogs
 ├── styles.css                    # Soft Dark, VS Dark+, and High-Contrast Light themes
 ├── .nojekyll                     # Direct static serving on GitHub Pages
+├── skills/                       # Progressive-disclosure compiler & runtime SKILL.md modules
+│   ├── requirements-architect/SKILL.md
+│   ├── compiler-engineer/SKILL.md
+│   ├── domain-runtime-builder/SKILL.md
+│   ├── ide-integrator/SKILL.md
+│   └── qa-verifier/SKILL.md
+├── scripts/                      # Optional local SSE Forge bridges
+│   ├── antigravity-forge-bridge.py   # Python Google Antigravity SDK bridge
+│   └── adk-forge-bridge.mjs          # Node.js @google/adk bridge
 ├── src/
 │   ├── app.js                    # Boot controller, online/offline listeners, shortcuts & orchestration
 │   ├── state.js                  # Central pub/sub store, undo stack & toast notifications
