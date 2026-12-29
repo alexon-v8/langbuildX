@@ -9,6 +9,7 @@
 
 import {
   formatBrainLabel,
+  formatProviderShortName,
   resolveActiveProvider,
   saveActiveBrain,
 } from "../ai-router.js";
@@ -30,6 +31,7 @@ import {
   openEngineDrawer,
   handlePuterSignInDirect,
   syncTopbarEnginePill,
+  syncEngineHealthUI,
 } from "./engine-drawer.js";
 
 const dom = {};
@@ -44,6 +46,7 @@ function isActiveBrainReady() {
   const ctx = getResolvedBrainContext();
   const provider = resolveActiveProvider(ctx);
   if (provider === "puter") return Boolean(ctx.isOnline && ctx.puterSignedIn);
+  if (provider === "openrouter") return Boolean(ctx.isOnline && ctx.openRouterConnected);
   if (provider === "gemma-offline") return Boolean(ctx.gemmaReady);
   if (provider === "local") return Boolean(ctx.localServer?.baseUrl || isAiEngineConfigured());
   if (provider === "custom") return isAiEngineConfigured();
@@ -271,6 +274,23 @@ function formatEventEntry(evt) {
         text: `Fixing ${evt.message || evt.reason || "test failure"}`,
         kind: "repair",
       };
+    case "provider_switched": {
+      const fromName = formatProviderShortName(evt.from);
+      const toName = formatProviderShortName(evt.to);
+      const reason =
+        evt.kind === "billing_exhausted"
+          ? "out of credits"
+          : evt.kind === "rate_limited"
+            ? "rate limited"
+            : evt.kind === "auth_expired"
+              ? "auth expired"
+              : evt.kind === "offline_network"
+                ? "offline"
+                : evt.reason || "unavailable";
+      const modelSuffix = evt.to === "openrouter" ? " (openrouter/free)" : evt.model ? ` (${evt.model})` : "";
+      const text = evt.message || `${fromName} ${reason} → switched to ${toName}${modelSuffix}`;
+      return { icon: "↻", text, kind: "provider_switched" };
+    }
     case "clarification":
       return { icon: "❓", text: "Waiting for your input…", kind: "status" };
     case "status":
@@ -490,9 +510,15 @@ function renderDiffPreviewCard(result) {
   card.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
 }
 
-function showErrorCard(message, details = "") {
+function showErrorCard(message, details = "", { exhaustedAll = false, title = "" } = {}) {
   if (!dom.aiErrorCard || !dom.aiErrorMessage) return;
+  dom.aiErrorCard.dataset.kind = exhaustedAll ? "exhausted" : "error";
+  if (dom.aiErrorTitle) {
+    dom.aiErrorTitle.textContent = title || (exhaustedAll ? "All Connected Engines Unavailable" : "Forge Agent Status");
+  }
   dom.aiErrorMessage.textContent = message;
+  if (dom.aiErrorActions) dom.aiErrorActions.hidden = exhaustedAll;
+  if (dom.aiExhaustedActions) dom.aiExhaustedActions.hidden = !exhaustedAll;
   if (dom.aiErrorDetailsWrap && dom.aiErrorDetails) {
     if (details) {
       dom.aiErrorDetails.textContent = details;
@@ -502,6 +528,7 @@ function showErrorCard(message, details = "") {
     }
   }
   dom.aiErrorCard.hidden = false;
+  dom.aiErrorCard.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
 }
 
 export function cancelActiveForge() {
@@ -590,6 +617,10 @@ async function submitAiPrompt(explicitPrompt) {
       mode: "auto",
       signal: controller.signal,
       onEvent: (evt) => {
+        if (evt?.type === "provider_switched") {
+          syncBrainPill();
+          syncEngineHealthUI();
+        }
         const entry = formatEventEntry(evt);
         if (entry) appendTimelineEntry(entry.icon, entry.text, entry.kind);
       },
@@ -609,6 +640,16 @@ async function submitAiPrompt(explicitPrompt) {
     }
 
     if (!result?.ok) {
+      syncBrainPill();
+      syncEngineHealthUI();
+      if (result?.exhaustedAll) {
+        const msg =
+          result?.error ||
+          "All configured AI engines are out of credits, rate limited, or offline. Switch to another engine below to continue.";
+        showErrorCard(msg, result?.details || "", { exhaustedAll: true });
+        setStatus("All engines exhausted", "warn");
+        return result;
+      }
       const msg = result?.error || "Forge Agent could not complete the language bundle.";
       showErrorCard(msg, result?.details || "");
       appendTimelineEntry("❌", msg, "error");
@@ -669,7 +710,13 @@ export function initAiPanel(options = {}) {
   dom.aiClarificationCard = document.getElementById("ai-clarification-card");
   dom.aiPreviewCard = document.getElementById("ai-preview-card");
   dom.aiErrorCard = document.getElementById("ai-error-card");
+  dom.aiErrorTitle = document.getElementById("ai-error-title");
   dom.aiErrorMessage = document.getElementById("ai-error-message");
+  dom.aiErrorActions = document.getElementById("ai-error-actions");
+  dom.aiExhaustedActions = document.getElementById("ai-exhausted-actions");
+  dom.aiRecoverOpenRouterBtn = document.getElementById("ai-recover-openrouter-btn");
+  dom.aiRecoverGemmaBtn = document.getElementById("ai-recover-gemma-btn");
+  dom.aiRecoverEndpointsBtn = document.getElementById("ai-recover-endpoints-btn");
   dom.aiErrorDetailsWrap = document.getElementById("ai-error-details-wrap");
   dom.aiErrorDetails = document.getElementById("ai-error-details");
   dom.aiRetryBtn = document.getElementById("ai-retry-btn");
@@ -698,6 +745,10 @@ export function initAiPanel(options = {}) {
   dom.aiDownloadGemmaBtn?.addEventListener("click", () => {
     openEngineDrawer("offline");
   });
+
+  dom.aiRecoverOpenRouterBtn?.addEventListener("click", () => openEngineDrawer("online"));
+  dom.aiRecoverGemmaBtn?.addEventListener("click", () => openEngineDrawer("offline"));
+  dom.aiRecoverEndpointsBtn?.addEventListener("click", () => openEngineDrawer("advanced"));
 
   dom.aiSwitchLocalBtn?.addEventListener("click", () => {
     const state = getState();

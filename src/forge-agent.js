@@ -18,7 +18,19 @@ import {
 } from "./lang-host.js";
 import { createDefaultVfs, getFile, listFiles, upsertFile } from "./vfs.js";
 import { runBundleAsync } from "./sandbox.js";
-import { FORGE_BRIDGE_URL, resolveActiveProvider, runChat } from "./ai-router.js";
+import {
+  FORGE_BRIDGE_URL,
+  buildFailoverChain,
+  classifyAiError,
+  formatProviderShortName,
+  isProviderAvailable,
+  resetCircuitBreaker,
+  resolveActiveProvider,
+  runChat,
+  tripCircuitBreaker,
+} from "./ai-router.js";
+import { DEFAULT_PUTER_MODEL } from "./ai-puter.js";
+import { OPENROUTER_DEFAULT_MODEL } from "./ai-oauth.js";
 
 export const MAX_REPAIR_TURNS = 4;
 
@@ -826,6 +838,117 @@ function buildSystemPrompt(stagingVfs) {
   ].join("\n");
 }
 
+const KNOWN_FAILOVER_PROVIDERS = Object.freeze([
+  "puter",
+  "openrouter",
+  "custom",
+  "local",
+  "gemma-offline",
+  "bridge",
+]);
+
+function formatFailoverShortReason(kind) {
+  switch (kind) {
+    case "billing_exhausted":
+      return "out of credits";
+    case "rate_limited":
+      return "rate limited";
+    case "auth_expired":
+      return "auth expired";
+    case "offline_network":
+      return "offline/unreachable";
+    case "model_error":
+      return "model unavailable";
+    default:
+      return "provider error";
+  }
+}
+
+function resolveProviderModel(providerId, routerContext = {}) {
+  if (providerId === "puter") {
+    return routerContext?.puterModel || DEFAULT_PUTER_MODEL;
+  }
+  if (providerId === "openrouter") {
+    return routerContext?.openRouterModel || OPENROUTER_DEFAULT_MODEL;
+  }
+  if (providerId === "gemma-offline") {
+    return routerContext?.gemmaModelId || "gemma-4-E2B";
+  }
+  if (providerId === "local") {
+    return routerContext?.localServer?.modelId || routerContext?.engineConfig?.modelId || "local";
+  }
+  if (providerId === "custom") {
+    return routerContext?.engineConfig?.modelId || "custom";
+  }
+  if (providerId === "bridge") {
+    return "forge-bridge";
+  }
+  return "default";
+}
+
+function buildIsolatedTriedSet(activeProvider, triedProviders) {
+  const isolated = new Set();
+  if (triedProviders instanceof Set || Array.isArray(triedProviders)) {
+    for (const id of triedProviders) {
+      isolated.add(String(id));
+    }
+  }
+  for (const id of KNOWN_FAILOVER_PROVIDERS) {
+    if (id !== activeProvider) {
+      isolated.add(id);
+    }
+  }
+  isolated.delete(activeProvider);
+  return isolated;
+}
+
+function buildHandoffPrompt({
+  prompt,
+  baseVfs,
+  stagingVfs,
+  lastTestResult,
+  fromProvider,
+  reason,
+}) {
+  const diff = computeFileDiff(baseVfs, stagingVfs);
+  const diffByPath = new Map(diff.map((entry) => [entry.path, entry.status]));
+  const fileLines = listFiles(stagingVfs)
+    .sort((a, b) => a.localeCompare(b))
+    .map((path) => {
+      const content = contentOf(stagingVfs, path) ?? "";
+      const status = diffByPath.get(path) || "unchanged";
+      return `- ${path} (${status}, ${content.length} bytes)`;
+    });
+
+  let testStatusLine = "Not run yet since the latest file changes.";
+  if (lastTestResult) {
+    if (lastTestResult.ok) {
+      testStatusLine = `PASSED (${lastTestResult.passed ?? 0}/${lastTestResult.total ?? 0} tests passed).`;
+    } else {
+      testStatusLine = `FAILED (${lastTestResult.passed ?? 0}/${lastTestResult.total ?? 0} passed, ${lastTestResult.failed ?? 0} failed):\n${formatTestFailureSummary(lastTestResult)}`;
+    }
+  }
+
+  return [
+    `Seamless handoff from ${formatProviderShortName(fromProvider)} (${reason}).`,
+    "Continue the current language forge from the existing staging workspace without discarding prior work.",
+    "",
+    "Original user request:",
+    prompt,
+    "",
+    "Files currently staged in staging VFS:",
+    fileLines.length > 0 ? fileLines.join("\n") : "- (none)",
+    "",
+    "Latest compile_and_test status:",
+    testStatusLine,
+    "",
+    "Instructions:",
+    "- Inspect any staged files you need with `read_file` before editing.",
+    "- Do NOT recreate already-complete valid files unnecessarily.",
+    "- Finish remaining files with `write_files`, run `compile_and_test`, fix any failures, and call `complete_forge({ summary })` once tests pass.",
+  ].join("\n");
+}
+
 function extractJsonOrCodeBlock(text, kind = "js") {
   const raw = String(text ?? "").trim();
   if (!raw) return "";
@@ -1235,8 +1358,39 @@ export async function runForgeAgent({
     });
   }
 
-  const resolvedProvider = resolveActiveProvider(routerContext || {});
+  const triedProviders = new Set();
+  const failures = [];
+  let skipCloud = false;
+
+  const resolvedProvider = resolveActiveProvider({
+    ...(routerContext || {}),
+    triedProviders,
+    skipCloud,
+  });
+  let activeProvider = resolvedProvider;
+
   if (!chatFn && resolvedProvider === "none") {
+    const hasConfigured = Boolean(
+      routerContext?.puterSignedIn ||
+        routerContext?.openRouterConnected ||
+        (routerContext?.engineConfig?.baseUrl && routerContext?.engineConfig?.modelId) ||
+        routerContext?.localServer?.baseUrl ||
+        routerContext?.gemmaReady
+    );
+    if (hasConfigured) {
+      const exhaustedMsg = "All available AI providers are exhausted or offline.";
+      emit({ type: "all_exhausted", failures, message: exhaustedMsg });
+      return {
+        ok: false,
+        exhaustedAll: true,
+        failures,
+        stagingVfs,
+        bundle: vfsToBundle(stagingVfs),
+        diff: computeFileDiff(baseVfs, stagingVfs),
+        error: exhaustedMsg,
+        events,
+      };
+    }
     const error =
       routerContext?.isOnline === false
         ? "Offline with no cached model. Download or import Offline Gemma 4 in Engine Settings."
@@ -1246,12 +1400,27 @@ export async function runForgeAgent({
   }
 
   const invokeChat = async (opts) => {
+    const providerOverride = opts?.provider;
+    const effectiveProvider =
+      providerOverride && providerOverride !== "none"
+        ? providerOverride
+        : activeProvider !== "none"
+          ? activeProvider
+          : routerContext?.brain;
     if (typeof chatFn === "function") {
-      return chatFn({ ...opts, routerContext });
+      return chatFn({
+        ...opts,
+        provider: effectiveProvider || "custom",
+        routerContext: {
+          ...routerContext,
+          ...(effectiveProvider ? { brain: effectiveProvider } : {}),
+        },
+      });
     }
     return runChat({
       ...routerContext,
       ...opts,
+      ...(effectiveProvider ? { brain: effectiveProvider } : {}),
     });
   };
 
@@ -1281,9 +1450,9 @@ export async function runForgeAgent({
     });
   }
 
-  // Online / Frontier batched tool-calling loop
-  const messages = [
-    { role: "system", content: buildSystemPrompt(stagingVfs) },
+  // Online / Frontier batched tool-calling loop with mid-forge failover
+  let messages = [
+    { role: "system", content: buildSystemPrompt(ctx.stagingVfs) },
     { role: "user", content: cleanPrompt },
   ];
 
@@ -1297,31 +1466,140 @@ export async function runForgeAgent({
       return { ok: false, aborted: true, error: "Forge cancelled.", events };
     }
 
-    let response;
-    try {
-      response = await invokeChat({
-        messages,
-        tools: FORGE_TOOLS,
-        stream: false,
-        signal,
-      });
-    } catch (err) {
-      if (err?.name === "AbortError" || signal?.aborted) {
+    let response = null;
+    while (true) {
+      if (signal?.aborted) {
         return { ok: false, aborted: true, error: "Forge cancelled.", events };
       }
-      const msg = err?.message || "AI request failed.";
-      emit({ type: "error", error: msg });
-      return { ok: false, error: msg, events };
-    }
 
-    if (signal?.aborted) {
-      return { ok: false, aborted: true, error: "Forge cancelled.", events };
-    }
+      let thrownErr = null;
+      try {
+        response = await invokeChat({
+          provider: activeProvider,
+          messages,
+          tools: FORGE_TOOLS,
+          stream: false,
+          signal,
+          triedProviders:
+            activeProvider && activeProvider !== "none"
+              ? buildIsolatedTriedSet(activeProvider, triedProviders)
+              : triedProviders,
+        });
+      } catch (err) {
+        if (err?.userAborted === true || err?.name === "AbortError" || signal?.aborted) {
+          return { ok: false, aborted: true, error: "Forge cancelled.", events };
+        }
+        thrownErr = err;
+      }
 
-    if (!response || !response.ok) {
-      const msg = response?.error || "AI request failed.";
-      emit({ type: "error", error: msg });
-      return { ok: false, error: msg, events };
+      if (signal?.aborted) {
+        return { ok: false, aborted: true, error: "Forge cancelled.", events };
+      }
+
+      if (!thrownErr && response && response.ok) {
+        if (response.provider && response.provider !== "none") {
+          activeProvider = response.provider;
+        }
+        break;
+      }
+
+      const failedProvider =
+        response?.provider && response.provider !== "none"
+          ? response.provider
+          : activeProvider && activeProvider !== "none"
+            ? activeProvider
+            : "";
+
+      const errToClassify =
+        thrownErr ||
+        response?.rawError ||
+        Object.assign(new Error(response?.error || "AI request failed."), {
+          status: response?.status,
+          retryAfter: response?.retryAfter,
+          headers: response?.headers,
+          errorKind: response?.errorKind,
+        });
+
+      const classified = response?.classified || classifyAiError(errToClassify);
+
+      if (failedProvider) {
+        triedProviders.add(failedProvider);
+        if (classified.shouldTripBreaker) {
+          tripCircuitBreaker(failedProvider, classified);
+        }
+      }
+      if (classified.skipRemainingCloud) {
+        skipCloud = true;
+      }
+
+      failures.push({
+        provider: failedProvider || "none",
+        kind: classified.kind,
+        status: classified.status,
+        error: classified.message,
+        classified,
+      });
+
+      const nextCandidates = buildFailoverChain({
+        ...(routerContext || {}),
+        triedProviders,
+        skipCloud,
+      });
+
+      if (nextCandidates.length > 0) {
+        const nextProvider = nextCandidates[0];
+        const nextModel = resolveProviderModel(nextProvider, routerContext);
+        const shortReason = formatFailoverShortReason(classified.kind);
+        const fromLabel = formatProviderShortName(failedProvider || "AI");
+        const toLabel = formatProviderShortName(nextProvider);
+
+        emit({
+          type: "provider_switched",
+          from: failedProvider || "none",
+          to: nextProvider,
+          kind: classified.kind,
+          reason: classified.message,
+          model: nextModel,
+          message: `${fromLabel} ${shortReason} → switched to ${toLabel} (${nextModel})`,
+        });
+
+        messages = [
+          { role: "system", content: buildSystemPrompt(ctx.stagingVfs) },
+          {
+            role: "user",
+            content: buildHandoffPrompt({
+              prompt: cleanPrompt,
+              baseVfs,
+              stagingVfs: ctx.stagingVfs,
+              lastTestResult: ctx.lastTestResult,
+              fromProvider: failedProvider || "none",
+              reason: shortReason,
+            }),
+          },
+        ];
+
+        activeProvider = nextProvider;
+        response = null;
+        continue;
+      }
+
+      const exhaustedMsg = "All available AI providers are exhausted or offline.";
+      emit({
+        type: "all_exhausted",
+        failures,
+        message: exhaustedMsg,
+      });
+      return {
+        ok: false,
+        exhaustedAll: true,
+        failures,
+        stagingVfs: ctx.stagingVfs,
+        bundle: vfsToBundle(ctx.stagingVfs),
+        diff: computeFileDiff(baseVfs, ctx.stagingVfs),
+        testResults: ctx.lastTestResult,
+        error: exhaustedMsg,
+        events,
+      };
     }
 
     const structuredCalls = Array.isArray(response.toolCalls) ? response.toolCalls : [];

@@ -4,11 +4,13 @@
 export const PUTER_SDK_URL = "https://js.puter.com/v2/";
 export const PUTER_SESSION_FLAG_KEY = "langbuildx_puter_signed_in_v2";
 
+export const DEFAULT_PUTER_MODEL = "google/gemini-3.8-flash";
+
 export const CURATED_PUTER_MODELS = Object.freeze([
+  DEFAULT_PUTER_MODEL,
   "deepseek/deepseek-v4-pro",
   "anthropic/claude-opus-5-5",
   "openai/gpt-5.5",
-  "google/gemini-3.8-flash",
   "z-ai/glm-5.4",
 ]);
 
@@ -45,6 +47,99 @@ function isOnline() {
 function createAbortError(message = "Puter chat request aborted.") {
   const err = new Error(message);
   err.name = "AbortError";
+  return err;
+}
+
+const PUTER_BILLING_PATTERN =
+  /\b(low balance|enough credits|insufficient credits|funding|upgrade your plan|payment required|out of credits)\b/i;
+
+function isPuterBillingError(message, status) {
+  if (status === 402) return true;
+  const text = String(message || "");
+  if (PUTER_BILLING_PATTERN.test(text)) return true;
+  if (/quota exceeded/i.test(text) && /(credit|balance|billing|fund|plan|payment|usage limit)/i.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+function extractNumericStatus(...sources) {
+  for (const src of sources) {
+    if (src == null) continue;
+    if (typeof src === "number" && Number.isFinite(src) && src >= 100 && src <= 599) {
+      return Math.trunc(src);
+    }
+    if (typeof src === "object") {
+      const candidates = [src.status, src.statusCode, src.httpStatus, src.error?.status, src.error?.statusCode];
+      for (const c of candidates) {
+        if (typeof c === "number" && Number.isFinite(c) && c >= 100 && c <= 599) {
+          return Math.trunc(c);
+        }
+        if (typeof c === "string" && /^\d{3}$/.test(c.trim())) {
+          const parsed = Number(c.trim());
+          if (parsed >= 100 && parsed <= 599) return parsed;
+        }
+      }
+      if (typeof src.code === "number" && src.code >= 400 && src.code <= 599) {
+        return Math.trunc(src.code);
+      }
+    }
+  }
+  return 0;
+}
+
+function parseStatusFromMessage(message) {
+  const match = String(message || "").match(/\b(401|402|403|404|429|5\d{2})\b/);
+  return match ? Number(match[1]) : 0;
+}
+
+function extractRetryAfter(...sources) {
+  for (const src of sources) {
+    if (!src || typeof src !== "object") continue;
+    if (src.retryAfter != null && src.retryAfter !== "") {
+      return src.retryAfter;
+    }
+    const headerVal =
+      typeof src.headers?.get === "function"
+        ? src.headers.get("retry-after")
+        : src.headers?.["retry-after"] ?? src.headers?.["Retry-After"];
+    if (headerVal != null && headerVal !== "") {
+      return headerVal;
+    }
+  }
+  return null;
+}
+
+function normalizePuterChatError(errOrMessage, sourcePayload = null, prefix = "Puter AI error") {
+  const rawMessage =
+    typeof errOrMessage === "string"
+      ? errOrMessage
+      : extractProviderErrorMessage(errOrMessage) ||
+        errOrMessage?.message ||
+        "Unknown Puter AI error.";
+
+  const detectedStatus =
+    extractNumericStatus(sourcePayload, errOrMessage) || parseStatusFromMessage(rawMessage);
+  const billing = isPuterBillingError(rawMessage, detectedStatus);
+  const retryAfter = extractRetryAfter(sourcePayload, errOrMessage);
+
+  const finalMessage =
+    typeof errOrMessage === "string" ? `${prefix}: ${rawMessage}` : rawMessage;
+  const err = new Error(finalMessage);
+  if (billing) {
+    err.status = 402;
+    err.errorKind = "billing_exhausted";
+  } else if (detectedStatus > 0) {
+    err.status = detectedStatus;
+  }
+  if (retryAfter != null) {
+    err.retryAfter = retryAfter;
+  }
+  if (errOrMessage && typeof errOrMessage === "object") {
+    err.cause = errOrMessage;
+    if (errOrMessage.code && err.code == null) err.code = errOrMessage.code;
+    if (errOrMessage.headers && err.headers == null) err.headers = errOrMessage.headers;
+  }
   return err;
 }
 
@@ -374,13 +469,15 @@ function raceWithAbort(promise, signal) {
 }
 
 export async function runPuterChat({
-  model,
+  model = DEFAULT_PUTER_MODEL,
   messages,
   tools,
   stream = false,
   signal,
   onToken,
 } = {}) {
+  const effectiveModel = model || DEFAULT_PUTER_MODEL;
+
   if (signal?.aborted) {
     throw createAbortError();
   }
@@ -398,7 +495,7 @@ export async function runPuterChat({
   puter.ai.normalize = true;
 
   const options = {
-    model,
+    model: effectiveModel,
     stream: Boolean(stream),
     normalize: true,
   };
@@ -406,7 +503,13 @@ export async function runPuterChat({
     options.tools = tools;
   }
 
-  const res = await raceWithAbort(puter.ai.chat(messages, options), signal);
+  let res;
+  try {
+    res = await raceWithAbort(puter.ai.chat(messages, options), signal);
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    throw normalizePuterChatError(err);
+  }
 
   if (signal?.aborted) {
     throw createAbortError();
@@ -414,7 +517,7 @@ export async function runPuterChat({
 
   const topLevelError = extractProviderErrorMessage(res);
   if (topLevelError) {
-    throw new Error(`Puter AI error: ${topLevelError}`);
+    throw normalizePuterChatError(topLevelError, res, "Puter AI error");
   }
 
   if (stream && res && typeof res[Symbol.asyncIterator] === "function") {
@@ -428,7 +531,7 @@ export async function runPuterChat({
       }
       const chunkError = extractProviderErrorMessage(chunk);
       if (chunkError) {
-        throw new Error(`Puter AI stream error: ${chunkError}`);
+        throw normalizePuterChatError(chunkError, chunk, "Puter AI stream error");
       }
       rawChunks.push(chunk);
       const delta = extractChunkText(chunk);
@@ -449,7 +552,7 @@ export async function runPuterChat({
       text,
       toolCalls,
       raw: rawChunks,
-      model,
+      model: effectiveModel,
     };
   }
 
@@ -464,6 +567,6 @@ export async function runPuterChat({
     text,
     toolCalls,
     raw: res,
-    model,
+    model: effectiveModel,
   };
 }

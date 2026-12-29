@@ -15,6 +15,7 @@ import {
   buildLocalWeightCommands,
 } from "../ai-connector.js";
 import {
+  DEFAULT_PUTER_MODEL,
   CURATED_PUTER_MODELS,
   shouldAutoRestorePuter,
   loadPuterSDK,
@@ -25,6 +26,13 @@ import {
   listPuterModels,
   runPuterChat,
 } from "../ai-puter.js";
+import {
+  OPENROUTER_DEFAULT_MODEL,
+  loadOpenRouterConfig,
+  saveOpenRouterKey,
+  clearOpenRouterAuth,
+  startOpenRouterOAuth,
+} from "../ai-oauth.js";
 import {
   GEMMA_MODELS,
   checkOfflineHardware,
@@ -42,6 +50,8 @@ import {
   resolveActiveProvider,
   formatBrainLabel,
   discoverLocalServers,
+  getProviderHealth,
+  resetCircuitBreaker,
 } from "../ai-router.js";
 import {
   isNative,
@@ -84,16 +94,107 @@ export function isAiEngineConfigured() {
 
 export function getResolvedBrainContext() {
   const state = getState();
+  const orCfg = loadOpenRouterConfig();
+  const openRouterKey = state.openrouter?.apiKey || orCfg?.apiKey || "";
+  const openRouterConnected = Boolean(state.openrouter?.connected || openRouterKey);
   return {
     brain: state.brain,
     isOnline: state.isOnline,
     puterSignedIn: Boolean(state.puter?.signedIn),
-    puterModel: state.puter?.model || CURATED_PUTER_MODELS[0],
+    puterModel: state.puter?.model || DEFAULT_PUTER_MODEL,
+    openRouterConnected,
+    openRouterModel: state.openrouter?.model || orCfg?.modelId || OPENROUTER_DEFAULT_MODEL,
     gemmaReady: Boolean(state.gemma?.ready),
     gemmaModelId: state.gemma?.loadedModelId || state.gemma?.selectedModelId || "gemma-4-E2B",
     localServer: state.localServer,
     engineConfig: state.engine,
   };
+}
+
+function getProviderChainStatus(providerId, ctx) {
+  const health = getProviderHealth(providerId);
+  if (health.status === "exhausted") return "exhausted";
+  if (health.status === "auth_error" || health.status === "auth") return "auth";
+  if (health.status === "cooldown") return "cooldown";
+
+  if (providerId === "puter") return ctx.puterSignedIn && ctx.isOnline ? "ready" : "unconfigured";
+  if (providerId === "openrouter") return ctx.openRouterConnected && ctx.isOnline ? "ready" : "unconfigured";
+  if (providerId === "custom") return isAiEngineConfigured() && ctx.isOnline ? "ready" : "unconfigured";
+  if (providerId === "local") return Boolean(ctx.localServer?.baseUrl) ? "ready" : "unconfigured";
+  if (providerId === "gemma-offline") return Boolean(ctx.gemmaReady) ? "ready" : "unconfigured";
+  return "unconfigured";
+}
+
+function formatHealthBadgeText(health, configured) {
+  if (health.status === "exhausted") return "Exhausted";
+  if (health.status === "auth_error" || health.status === "auth") return "Auth Error";
+  if (health.status === "cooldown") return "Cooldown";
+  return configured ? "Healthy" : "Idle";
+}
+
+function getHealthBadgeDataAttr(health, configured) {
+  if (health.status === "exhausted") return "exhausted";
+  if (health.status === "auth_error" || health.status === "auth") return "auth";
+  if (health.status === "cooldown") return "cooldown";
+  return configured ? "healthy" : "unconfigured";
+}
+
+export function renderFailoverOrderStrip() {
+  if (!dom.failoverOrderChain) return;
+  const ctx = getResolvedBrainContext();
+  const ordered = [
+    { id: "puter", label: "Puter" },
+    { id: "openrouter", label: "OpenRouter Free" },
+    { id: "custom", label: "Backup API" },
+    { id: "local", label: "Local" },
+    { id: "gemma-offline", label: "Gemma 4" },
+  ];
+
+  dom.failoverOrderChain.replaceChildren();
+  ordered.forEach((step, idx) => {
+    const status = getProviderChainStatus(step.id, ctx);
+    const chip = el("span", "failover-step");
+    chip.dataset.status = status;
+    chip.dataset.provider = step.id;
+    const dot = el("span", "failover-dot");
+    dot.dataset.status = status;
+    dot.setAttribute("aria-hidden", "true");
+    const name = el("span", "failover-step-label", step.label);
+    chip.append(dot, name);
+    dom.failoverOrderChain.appendChild(chip);
+
+    if (idx < ordered.length - 1) {
+      const arrow = el("span", "failover-arrow", "→");
+      arrow.setAttribute("aria-hidden", "true");
+      dom.failoverOrderChain.appendChild(arrow);
+    }
+  });
+}
+
+export function syncEngineHealthUI() {
+  const ctx = getResolvedBrainContext();
+
+  // Puter health badge + reset
+  if (dom.puterHealthBadge) {
+    const h = getProviderHealth("puter");
+    const tripped = h.status !== "healthy";
+    dom.puterHealthBadge.dataset.health = getHealthBadgeDataAttr(h, ctx.puterSignedIn);
+    dom.puterHealthBadge.textContent = formatHealthBadgeText(h, ctx.puterSignedIn);
+    dom.puterHealthBadge.title = h.reason || "";
+    if (dom.puterResetCbBtn) dom.puterResetCbBtn.hidden = !tripped;
+  }
+
+  // OpenRouter health badge + reset
+  if (dom.openRouterHealthBadge) {
+    const h = getProviderHealth("openrouter");
+    const tripped = h.status !== "healthy";
+    dom.openRouterHealthBadge.dataset.health = getHealthBadgeDataAttr(h, ctx.openRouterConnected);
+    dom.openRouterHealthBadge.textContent = formatHealthBadgeText(h, ctx.openRouterConnected);
+    dom.openRouterHealthBadge.title = h.reason || "";
+    if (dom.openRouterResetCbBtn) dom.openRouterResetCbBtn.hidden = !tripped;
+  }
+
+  renderFailoverOrderStrip();
 }
 
 export function syncTopbarEnginePill() {
@@ -103,6 +204,7 @@ export function syncTopbarEnginePill() {
 
   const isConnected = provider !== "none" && (
     (provider === "puter" && ctx.puterSignedIn) ||
+    (provider === "openrouter" && ctx.openRouterConnected) ||
     (provider === "gemma-offline" && ctx.gemmaReady) ||
     (provider === "local" && Boolean(ctx.localServer?.baseUrl)) ||
     (provider === "custom" && isAiEngineConfigured())
@@ -113,6 +215,7 @@ export function syncTopbarEnginePill() {
   }
   if (dom.engineBtnLabel) {
     if (provider === "puter" && ctx.puterSignedIn) dom.engineBtnLabel.textContent = "Puter";
+    else if (provider === "openrouter" && ctx.openRouterConnected) dom.engineBtnLabel.textContent = "OpenRouter";
     else if (provider === "gemma-offline" && ctx.gemmaReady) dom.engineBtnLabel.textContent = "Gemma 4";
     else if (provider === "local") dom.engineBtnLabel.textContent = "Local";
     else if (provider === "custom") dom.engineBtnLabel.textContent = "API";
@@ -151,6 +254,7 @@ export function openEngineDrawer(tabId) {
   if (tabId && typeof tabId === "string") {
     setEngineTab(tabId);
   }
+  syncEngineHealthUI();
   if (dom.engineDrawer && !dom.engineDrawer.open) {
     dom.engineDrawer.showModal();
   }
@@ -405,6 +509,133 @@ async function maybeAutoRestorePuterOnBoot() {
   } catch {
     // Stay quiet on boot restore failure; user can sign in explicitly.
   }
+}
+
+// =====================================================================
+// Tab 1b: Online (OpenRouter Free PKCE + Manual Key Fallback)
+// =====================================================================
+
+export function syncOpenRouterFromStorage() {
+  const state = getState();
+  const cfg = loadOpenRouterConfig();
+  state.openrouter = {
+    ...state.openrouter,
+    connected: Boolean(cfg?.apiKey),
+    apiKey: cfg?.apiKey || "",
+    model: cfg?.modelId || OPENROUTER_DEFAULT_MODEL,
+    remember: Boolean(cfg?.remember),
+  };
+  syncOpenRouterUI();
+  emit("brain-changed", state.brain);
+}
+
+function syncOpenRouterUI() {
+  const state = getState();
+  const connected = Boolean(state.openrouter?.connected || state.openrouter?.apiKey);
+  if (dom.openRouterSigninBtn) dom.openRouterSigninBtn.hidden = connected;
+  if (dom.openRouterSignoutBtn) dom.openRouterSignoutBtn.hidden = !connected;
+  if (dom.openRouterUserBadge) {
+    dom.openRouterUserBadge.hidden = !connected;
+    dom.openRouterUserBadge.textContent = connected ? "Connected" : "";
+  }
+  if (dom.openRouterModelInput && !dom.openRouterModelInput.matches(":focus")) {
+    dom.openRouterModelInput.value = state.openrouter?.model || OPENROUTER_DEFAULT_MODEL;
+  }
+  if (dom.openRouterRememberKey) {
+    dom.openRouterRememberKey.checked = Boolean(state.openrouter?.remember);
+  }
+  syncEngineHealthUI();
+  syncTopbarEnginePill();
+}
+
+async function handleOpenRouterSignIn() {
+  if (dom.openRouterSigninBtn) dom.openRouterSigninBtn.disabled = true;
+  renderBox(dom.openRouterResultBox, {
+    kind: "loading",
+    title: "Starting OpenRouter sign-in…",
+    message: "Redirecting to OpenRouter PKCE authorization.",
+  });
+  try {
+    const remember = Boolean(dom.openRouterRememberKey?.checked);
+    const res = await startOpenRouterOAuth({ remember });
+    if (res?.apiKey) {
+      resetCircuitBreaker("openrouter");
+      syncOpenRouterFromStorage();
+      renderBox(dom.openRouterResultBox, {
+        kind: "success",
+        title: "OpenRouter Free Connected",
+        message: `Ready with ${getState().openrouter.model || OPENROUTER_DEFAULT_MODEL}.`,
+      });
+      showToast("Connected OpenRouter Free!", "success");
+    } else if (res?.error) {
+      renderBox(dom.openRouterResultBox, {
+        kind: "error",
+        title: "Could not start sign-in",
+        message: res.error,
+      });
+    }
+  } catch (err) {
+    renderBox(dom.openRouterResultBox, {
+      kind: "error",
+      title: "Sign-in failed",
+      message: err?.message || "Use the paste-key fallback below if redirects are blocked.",
+    });
+  } finally {
+    if (dom.openRouterSigninBtn) dom.openRouterSigninBtn.disabled = false;
+  }
+}
+
+function handleOpenRouterSignOut() {
+  clearOpenRouterAuth();
+  resetCircuitBreaker("openrouter");
+  const state = getState();
+  state.openrouter = {
+    ...state.openrouter,
+    connected: false,
+    apiKey: "",
+  };
+  if (dom.openRouterKeyInput) dom.openRouterKeyInput.value = "";
+  syncOpenRouterUI();
+  emit("brain-changed", state.brain);
+  renderBox(dom.openRouterResultBox, {
+    kind: "loading",
+    title: "Disconnected",
+    message: "OpenRouter key cleared.",
+  });
+  showToast("Disconnected OpenRouter.", "info");
+}
+
+function handleOpenRouterSaveKey() {
+  const key = (dom.openRouterKeyInput?.value || "").trim();
+  if (!key) {
+    renderBox(dom.openRouterResultBox, {
+      kind: "error",
+      title: "Missing API key",
+      message: "Paste an OpenRouter key starting with sk-or- first.",
+    });
+    return;
+  }
+  const remember = Boolean(dom.openRouterRememberKey?.checked);
+  const modelId = (dom.openRouterModelInput?.value || "").trim() || OPENROUTER_DEFAULT_MODEL;
+  saveOpenRouterKey(key, { remember, modelId });
+  resetCircuitBreaker("openrouter");
+  syncOpenRouterFromStorage();
+  if (dom.openRouterKeyInput) dom.openRouterKeyInput.value = "";
+  if (dom.openRouterManualDetails) dom.openRouterManualDetails.open = false;
+  renderBox(dom.openRouterResultBox, {
+    kind: "success",
+    title: "OpenRouter Key Saved",
+    message: remember ? `Saved locally for ${modelId}.` : `Stored for this session only (${modelId}).`,
+  });
+  showToast("OpenRouter Free ready!", "success");
+}
+
+function handleResetCircuitBreaker(providerId, label) {
+  resetCircuitBreaker(providerId);
+  syncEngineHealthUI();
+  syncTopbarEnginePill();
+  emit("brain-changed", getState().brain);
+  showToast(`${label} circuit breaker reset.`, "info");
 }
 
 // =====================================================================
@@ -1058,10 +1289,26 @@ export function initEngineDrawer() {
   dom.puterSigninBtn = document.getElementById("puter-signin-btn");
   dom.puterSignoutBtn = document.getElementById("puter-signout-btn");
   dom.puterUserBadge = document.getElementById("puter-user-badge");
+  dom.puterHealthBadge = document.getElementById("puter-health-badge");
+  dom.puterResetCbBtn = document.getElementById("puter-reset-cb-btn");
   dom.puterModelSelect = document.getElementById("puter-model-select");
   dom.puterRefreshModelsBtn = document.getElementById("puter-refresh-models-btn");
   dom.puterTestBtn = document.getElementById("puter-test-btn");
   dom.puterResultBox = document.getElementById("puter-result-box");
+
+  // Online (OpenRouter Free + Failover Order Strip)
+  dom.failoverOrderChain = document.getElementById("failover-order-chain");
+  dom.openRouterHealthBadge = document.getElementById("openrouter-health-badge");
+  dom.openRouterResetCbBtn = document.getElementById("openrouter-reset-cb-btn");
+  dom.openRouterUserBadge = document.getElementById("openrouter-user-badge");
+  dom.openRouterSigninBtn = document.getElementById("openrouter-signin-btn");
+  dom.openRouterSignoutBtn = document.getElementById("openrouter-signout-btn");
+  dom.openRouterModelInput = document.getElementById("openrouter-model-input");
+  dom.openRouterManualDetails = document.getElementById("openrouter-manual-key-details");
+  dom.openRouterKeyInput = document.getElementById("openrouter-key-input");
+  dom.openRouterRememberKey = document.getElementById("openrouter-remember-key");
+  dom.openRouterSaveKeyBtn = document.getElementById("openrouter-save-key-btn");
+  dom.openRouterResultBox = document.getElementById("openrouter-result-box");
 
   // Offline (Gemma 4)
   dom.offlineHwBadge = document.getElementById("offline-hw-badge");
@@ -1118,10 +1365,21 @@ export function initEngineDrawer() {
   }
   if (dom.engineNativeAiCard) dom.engineNativeAiCard.hidden = !isNative;
 
-  // Seed curated Puter models without network call.
+  // Seed curated Puter models & local OpenRouter config without network call.
+  state.puter.model = state.puter.model || DEFAULT_PUTER_MODEL;
   populatePuterModels(CURATED_PUTER_MODELS);
+  const orCfg = loadOpenRouterConfig();
+  state.openrouter = {
+    ...state.openrouter,
+    connected: Boolean(orCfg?.apiKey),
+    apiKey: orCfg?.apiKey || "",
+    model: orCfg?.modelId || OPENROUTER_DEFAULT_MODEL,
+    remember: Boolean(orCfg?.remember),
+  };
   syncPuterUI();
+  syncOpenRouterUI();
   syncBrainSelectorUI();
+  syncEngineHealthUI();
 
   for (const btn of dom.brainOptions) {
     btn.addEventListener("click", () => setActiveBrain(btn.dataset.brain));
@@ -1130,9 +1388,14 @@ export function initEngineDrawer() {
   subscribe("brain-changed", () => {
     syncBrainSelectorUI();
     syncPuterUI();
+    syncEngineHealthUI();
+  });
+  subscribe("engine-config-changed", () => {
+    syncEngineHealthUI();
   });
   subscribe("network-changed", () => {
     syncTopbarEnginePill();
+    syncEngineHealthUI();
     emit("brain-changed", state.brain);
   });
   subscribe("local-servers-discovered", (servers) => renderDiscoveredServers(servers));
@@ -1143,8 +1406,28 @@ export function initEngineDrawer() {
   dom.puterSignoutBtn?.addEventListener("click", handlePuterSignOut);
   dom.puterRefreshModelsBtn?.addEventListener("click", handlePuterRefreshModels);
   dom.puterTestBtn?.addEventListener("click", handlePuterTestChat);
+  dom.puterResetCbBtn?.addEventListener("click", () => handleResetCircuitBreaker("puter", "Puter"));
   dom.puterModelSelect?.addEventListener("change", () => {
-    state.puter.model = dom.puterModelSelect.value || CURATED_PUTER_MODELS[0];
+    state.puter.model = dom.puterModelSelect.value || DEFAULT_PUTER_MODEL;
+    syncTopbarEnginePill();
+    emit("brain-changed", state.brain);
+  });
+
+  // OpenRouter Free listeners
+  dom.openRouterSigninBtn?.addEventListener("click", handleOpenRouterSignIn);
+  dom.openRouterSignoutBtn?.addEventListener("click", handleOpenRouterSignOut);
+  dom.openRouterSaveKeyBtn?.addEventListener("click", handleOpenRouterSaveKey);
+  dom.openRouterResetCbBtn?.addEventListener("click", () => handleResetCircuitBreaker("openrouter", "OpenRouter Free"));
+  dom.openRouterModelInput?.addEventListener("change", () => {
+    const modelId = (dom.openRouterModelInput.value || "").trim() || OPENROUTER_DEFAULT_MODEL;
+    dom.openRouterModelInput.value = modelId;
+    state.openrouter.model = modelId;
+    if (state.openrouter.apiKey) {
+      saveOpenRouterKey(state.openrouter.apiKey, {
+        remember: Boolean(state.openrouter.remember),
+        modelId,
+      });
+    }
     syncTopbarEnginePill();
     emit("brain-changed", state.brain);
   });

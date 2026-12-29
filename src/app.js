@@ -7,8 +7,10 @@
 
 import { createEmptySkeleton } from "./lang-host.js";
 import { INSPIRATION_PROMPTS } from "./forge-agent.js";
+import { handleOpenRouterCallbackFromUrl, exchangeOpenRouterCode } from "./ai-oauth.js";
+import { resetCircuitBreaker } from "./ai-router.js";
 import { STORAGE_KEY, loadWorkspaceState, exportLangpack, parseLangpack, exportStandaloneHTML } from "./storage.js";
-import { isNative, openFile, listenOpenLangpack } from "./platform.js";
+import { isNative, openFile, listenOpenLangpack, listenOAuthCallback } from "./platform.js";
 import {
   readWorkspaceMode,
   writeWorkspaceMode,
@@ -27,7 +29,7 @@ import {
 import { initLanguageGuide, renderLanguageGuide } from "./ui/language-guide.js";
 import { initEditorPanel, updateEditorChrome, syncJsonAndTests, resetTestsPanel, getEditorValue, setEditorValue, getEditorEl, runAllTests } from "./ui/editor-panel.js";
 import { initOutputPanel, runCurrentProgram, clearResults, renderErrorCard, syncBundleTrustBanner, syncResultTabs, stopActiveSession } from "./ui/output-panel.js";
-import { initEngineDrawer } from "./ui/engine-drawer.js";
+import { initEngineDrawer, syncOpenRouterFromStorage } from "./ui/engine-drawer.js";
 import { initAiPanel, setAiPanelOpen, toggleAiPanel, resetAiUiOnReset, openForgeWithPrompt, syncUndoBars } from "./ui/ai-panel.js";
 import { createCommandPalette } from "./ui/command-palette.js";
 import {
@@ -514,6 +516,45 @@ function init() {
   window.addEventListener("online", handleNetworkChange);
   window.addEventListener("offline", handleNetworkChange);
   listenOpenLangpack((file) => { if (file?.content) importLangpackText(file.content, file.name || "opened.lbx"); });
+  listenOAuthCallback(async (payload) => {
+    try {
+      const rawUrl = typeof payload === "string" ? payload : payload?.url || "";
+      const directCode = typeof payload === "object" && payload?.code ? String(payload.code) : "";
+      let code = directCode;
+      if (!code && rawUrl) {
+        try {
+          code = new URL(rawUrl).searchParams.get("code") || "";
+        } catch {}
+      }
+      if (!code) return;
+      const res = await exchangeOpenRouterCode({ code, remember: false });
+      if (res?.ok && res?.apiKey) {
+        resetCircuitBreaker("openrouter");
+        syncOpenRouterFromStorage();
+        showToast("Connected OpenRouter Free!", "success");
+      } else if (res?.error) {
+        showToast(res.error, "error");
+      }
+    } catch (err) {
+      showToast(err?.message || "OpenRouter sign-in callback failed.", "error");
+    }
+  });
+
+  if (typeof window !== "undefined" && /[?&]code=/.test(window.location?.search || "")) {
+    handleOpenRouterCallbackFromUrl()
+      .then((res) => {
+        if (res?.ok && res?.apiKey) {
+          resetCircuitBreaker("openrouter");
+          syncOpenRouterFromStorage();
+          showToast("Connected OpenRouter Free!", "success");
+        } else if (res?.error) {
+          showToast(res.error, "error");
+        }
+      })
+      .catch((err) => {
+        showToast(err?.message || "Could not complete OpenRouter sign-in.", "error");
+      });
+  }
 
   const saved = loadWorkspaceState();
   const isNarrow = typeof window !== "undefined" && window.innerWidth <= 960;

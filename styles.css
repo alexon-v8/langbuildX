@@ -7100,3 +7100,219 @@ html, body {
     transition: none;
   }
 }
+
+/* =====================================================================
+   Smart Failover: Online Tab Cards, Health Badges & Recovery UX
+   ===================================================================== */
+
+.failover-order-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-card, #1d222d);
+}
+
+.failover-order-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted, #94a3b8);
+}
+
+.failover-order-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.failover-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-canvas, #0f1115);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary, #edf2f7);
+  white-space: nowrap;
+}
+
+.failover-step[data-status="unconfigured"] {
+  color: var(--text-muted, #94a3b8);
+}
+
+.failover-step[data-status="exhausted"],
+.failover-step[data-status="auth"] {
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+.failover-step[data-status="cooldown"] {
+  border-color: rgba(251, 191, 36, 0.35);
+}
+
+.failover-step[data-status="ready"] {
+  border-color: rgba(74, 222, 128, 0.35);
+}
+
+.failover-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: #64748b;
+}
+
+.failover-dot[data-status="ready"] {
+  background: var(--accent-green, #4ade80);
+}
+
+.failover-dot[data-status="exhausted"],
+.failover-dot[data-status="auth"] {
+  background: var(--accent-red, #f87171);
+}
+
+.failover-dot[data-status="cooldown"] {
+  background: var(--accent-amber, #fbbf24);
+}
+
+.failover-arrow {
+  font-size: 11px;
+  color: var(--text-muted, #94a3b8);
+  user-select: none;
+}
+
+.provider-health-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.provider-health-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--text-muted, #94a3b8);
+  white-space: nowrap;
+}
+
+.provider-health-badge[data-health="healthy"] {
+  border-color: rgba(74, 222, 128, 0.38);
+  background: var(--accent-green-soft, rgba(74, 222, 128, 0.16));
+  color: var(--accent-green, #4ade80);
+}
+
+.provider-health-badge[data-health="cooldown"] {
+  border-color: rgba(251, 191, 36, 0.42);
+  background: var(--accent-amber-soft, rgba(251, 191, 36, 0.15));
+  color: var(--accent-amber, #fbbf24);
+}
+
+.provider-health-badge[data-health="exhausted"],
+.provider-health-badge[data-health="auth"] {
+  border-color: rgba(248, 113, 113, 0.42);
+  background: var(--accent-red-soft, rgba(248, 113, 113, 0.14));
+  color: var(--accent-red, #f87171);
+}
+
+.provider-reset-btn {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+.provider-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.provider-status-row:empty,
+.provider-status-row:not(:has(*:not([hidden]))) {
+  display: none;
+}
+
+.engine-field-compact {
+  gap: 5px;
+}
+
+.openrouter-manual-details {
+  border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  padding-top: 8px;
+}
+
+.openrouter-manual-summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted, #94a3b8);
+  list-style-position: inside;
+}
+
+.openrouter-manual-summary:hover {
+  color: var(--text-primary, #edf2f7);
+}
+
+.openrouter-manual-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* Forge Progress Feed: provider_switched badge */
+.ai-timeline-item[data-kind="provider_switched"] {
+  border-color: rgba(251, 191, 36, 0.42);
+  background: rgba(251, 191, 36, 0.1);
+  color: var(--accent-amber, #fbbf24);
+  font-weight: 600;
+}
+
+/* Forge Exhausted-All Recovery Card */
+.ai-error-card[data-kind="exhausted"] {
+  border-color: rgba(251, 191, 36, 0.42);
+  background: rgba(251, 191, 36, 0.08);
+}
+
+.ai-error-card[data-kind="exhausted"] .ai-error-title {
+  color: var(--accent-amber, #fbbf24);
+}
+
+.ai-exhausted-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.ai-exhausted-actions[hidden] {
+  display: none;
+}
+
+.ai-exhausted-actions .engine-btn-primary,
+.ai-exhausted-actions .secondary-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+@media (max-width: 480px) {
+  .puter-auth-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+}
+

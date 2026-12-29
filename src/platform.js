@@ -473,3 +473,70 @@ export async function getManagedLlamaStatus() {
   };
 }
 
+/**
+ * Start a one-shot local HTTP loopback listener (127.0.0.1:0) for OAuth PKCE callbacks.
+ * Only available on Tauri Desktop; rejects with a clear message on web/Android.
+ * @returns {Promise<string>} Loopback callback URL (e.g. `http://127.0.0.1:54321/callback`)
+ */
+export async function startOAuthLoopback() {
+  if (!isNative || platform !== "desktop") {
+    throw new Error("Desktop OAuth loopback is only available in the Tauri desktop app.");
+  }
+  const invoke = getInvoke();
+  if (!invoke) {
+    throw new Error("Tauri invoke bridge is unavailable.");
+  }
+  const callbackUrl = await invoke("start_oauth_loopback");
+  if (typeof callbackUrl !== "string" || !callbackUrl.trim()) {
+    throw new Error("Tauri loopback did not return a callback URL.");
+  }
+  return callbackUrl;
+}
+
+/**
+ * Listen for `"oauth-callback"` events emitted by the Tauri desktop loopback listener.
+ * Returns a no-op cleanup function on web or when no callback is provided.
+ * @param {(payload: { code: string, provider: string }) => void} callback
+ * @returns {() => void}
+ */
+export function listenOAuthCallback(callback) {
+  if (!isNative || typeof callback !== "function") {
+    return () => {};
+  }
+
+  let disposed = false;
+  /** @type {(() => void) | null} */
+  let unlistenFn = null;
+
+  const listen = typeof window !== "undefined" ? window.__TAURI__?.event?.listen : null;
+  if (typeof listen === "function") {
+    Promise.resolve(
+      listen("oauth-callback", (event) => {
+        if (disposed) return;
+        const payload = event?.payload;
+        if (!payload || typeof payload.code !== "string") return;
+        callback({
+          code: payload.code,
+          provider: typeof payload.provider === "string" ? payload.provider : "openrouter",
+        });
+      })
+    )
+      .then((unlisten) => {
+        if (disposed) {
+          if (typeof unlisten === "function") unlisten();
+        } else if (typeof unlisten === "function") {
+          unlistenFn = unlisten;
+        }
+      })
+      .catch(() => {});
+  }
+
+  return () => {
+    disposed = true;
+    if (unlistenFn) {
+      unlistenFn();
+      unlistenFn = null;
+    }
+  };
+}
+

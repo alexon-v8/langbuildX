@@ -70,9 +70,15 @@ const state = {
   puter: {
     signedIn: false,
     user: null,
-    model: "deepseek/deepseek-v4-pro",
+    model: "google/gemini-3.8-flash",
     models: [],
     loading: false,
+  },
+  openrouter: {
+    connected: false,
+    apiKey: "",
+    model: "openrouter/free",
+    remember: false,
   },
   gemma: {
     ready: false,

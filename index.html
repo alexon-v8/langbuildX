@@ -25,7 +25,7 @@
       </header>
 
       <p class="engine-drawer-subtitle">
-        Auto-switches seamlessly between Online (Puter.js) and Offline (Gemma 4 E2B/E4B). Zero API keys required.
+        Auto-switches seamlessly across Puter.js, OpenRouter Free, and Offline Gemma 4. Zero API keys required.
       </p>
       <div id="engine-native-badge" class="engine-native-badge" hidden>
         <span class="engine-native-dot" aria-hidden="true"></span>
@@ -46,11 +46,12 @@
       <div class="brain-selector-wrap">
         <span class="engine-label">Routing Mode</span>
         <div id="brain-selector" class="brain-mode-pills" role="radiogroup" aria-label="Choose active AI routing mode">
-          <button type="button" role="radio" class="brain-mode-pill" data-brain="auto" aria-checked="true" title="Online Puter.js when signed in, Offline Gemma 4 when offline">Auto</button>
+          <button type="button" role="radio" class="brain-mode-pill" data-brain="auto" aria-checked="true" title="Auto-failover across Puter, OpenRouter Free, Backup API, Local, and Gemma 4">Auto</button>
           <button type="button" role="radio" class="brain-mode-pill" data-brain="puter" aria-checked="false" title="Force Online Puter.js">Puter</button>
+          <button type="button" role="radio" class="brain-mode-pill" data-brain="openrouter" aria-checked="false" title="Force OpenRouter Free">OpenRouter</button>
           <button type="button" role="radio" class="brain-mode-pill" data-brain="gemma-offline" aria-checked="false" title="Force Offline Gemma 4">Gemma 4</button>
           <button type="button" role="radio" class="brain-mode-pill" data-brain="local" aria-checked="false" title="Force Local Server">Local</button>
-          <button type="button" role="radio" class="brain-mode-pill" data-brain="custom" aria-checked="false" title="Force Custom OpenAI-compatible API">Custom</button>
+          <button type="button" role="radio" class="brain-mode-pill" data-brain="custom" aria-checked="false" title="Force Backup / Custom API">Backup</button>
         </div>
       </div>
 
@@ -64,7 +65,7 @@
           aria-selected="true"
           aria-controls="engine-panel-online"
           data-engine-tab="online"
-        >Online (Puter.js)</button>
+        >Online</button>
         <button
           type="button"
           role="tab"
@@ -86,38 +87,99 @@
       </div>
 
       <div class="engine-drawer-body">
-        <!-- Tab 1: Online (Puter.js) -->
+        <!-- Tab 1: Online (Puter.js + OpenRouter Free) -->
         <div role="tabpanel" id="engine-panel-online" aria-labelledby="engine-tab-online" class="engine-panel">
-          <div class="engine-card puter-auth-card">
+          <!-- Auto-Failover Order Strip -->
+          <div id="failover-order-strip" class="failover-order-strip" role="region" aria-label="Auto-failover order">
+            <span class="failover-order-label">Auto-Failover</span>
+            <div id="failover-order-chain" class="failover-order-chain"></div>
+          </div>
+
+          <!-- Card 1: Puter.js -->
+          <div class="engine-card puter-auth-card" id="puter-provider-card">
             <div class="puter-auth-head">
               <div>
-                <h3 class="engine-card-title">Free Frontier AI via Puter.js</h3>
-                <p class="engine-card-desc">Sign in once in a popup to unlock coding models online with zero API keys.</p>
+                <h3 class="engine-card-title">Puter.js</h3>
+                <p class="engine-card-desc">Popup sign-in for free coding models. Zero API keys required.</p>
               </div>
+              <div class="provider-health-group">
+                <span id="puter-health-badge" class="provider-health-badge" data-health="unconfigured">Idle</span>
+                <button type="button" id="puter-reset-cb-btn" class="engine-inline-btn provider-reset-btn" hidden>Reset</button>
+              </div>
+            </div>
+            <div class="provider-status-row">
               <span id="puter-user-badge" class="engine-meta-pill" hidden></span>
             </div>
             <div class="engine-actions">
               <button type="button" id="puter-signin-btn" class="engine-btn-primary">Sign in with Puter</button>
               <button type="button" id="puter-signout-btn" class="secondary-btn" hidden>Sign out</button>
+              <button type="button" id="puter-test-btn" class="secondary-btn">Test</button>
             </div>
-            <p class="engine-hint">
-              SDK loads lazily only when you sign in (never on offline boot). If popup auth is blocked in a restricted mobile WebView, switch to <strong>Offline (Gemma 4)</strong> or <strong>Advanced</strong>.
-            </p>
-          </div>
-
-          <div class="engine-field">
-            <div class="engine-label-row">
-              <label class="engine-label" for="puter-model-select">Model</label>
-              <button type="button" id="puter-refresh-models-btn" class="engine-inline-btn">Refresh List</button>
+            <div class="engine-field engine-field-compact">
+              <div class="engine-label-row">
+                <label class="engine-label" for="puter-model-select">Model</label>
+                <button type="button" id="puter-refresh-models-btn" class="engine-inline-btn">Refresh List</button>
+              </div>
+              <select id="puter-model-select" class="engine-input engine-select" aria-label="Select Puter AI model"></select>
             </div>
-            <select id="puter-model-select" class="engine-input engine-select" aria-label="Select Puter AI model"></select>
+            <div id="puter-result-box" class="engine-result-box" role="status" aria-live="polite" hidden></div>
           </div>
 
-          <div class="engine-actions">
-            <button type="button" id="puter-test-btn" class="secondary-btn">Quick Test Chat</button>
+          <!-- Card 2: OpenRouter Free -->
+          <div class="engine-card openrouter-auth-card" id="openrouter-provider-card">
+            <div class="puter-auth-head">
+              <div>
+                <h3 class="engine-card-title">OpenRouter Free</h3>
+                <p class="engine-card-desc">1-click browser sign-in with PKCE. Defaults to <code>openrouter/free</code>.</p>
+              </div>
+              <div class="provider-health-group">
+                <span id="openrouter-health-badge" class="provider-health-badge" data-health="unconfigured">Idle</span>
+                <button type="button" id="openrouter-reset-cb-btn" class="engine-inline-btn provider-reset-btn" hidden>Reset</button>
+              </div>
+            </div>
+            <div class="provider-status-row">
+              <span id="openrouter-user-badge" class="engine-meta-pill" hidden>Connected</span>
+            </div>
+            <div class="engine-actions">
+              <button type="button" id="openrouter-signin-btn" class="engine-btn-primary">Connect OpenRouter Free</button>
+              <button type="button" id="openrouter-signout-btn" class="secondary-btn" hidden>Disconnect</button>
+            </div>
+            <div class="engine-field engine-field-compact">
+              <label class="engine-label" for="openrouter-model-input">Model</label>
+              <input
+                type="text"
+                id="openrouter-model-input"
+                class="engine-input"
+                value="openrouter/free"
+                spellcheck="false"
+                autocomplete="off"
+                aria-label="OpenRouter model ID"
+              >
+            </div>
+            <details id="openrouter-manual-key-details" class="openrouter-manual-details">
+              <summary class="openrouter-manual-summary">Paste API key instead (Android / restricted WebView)</summary>
+              <div class="openrouter-manual-body">
+                <div class="engine-input-wrap">
+                  <input
+                    type="password"
+                    id="openrouter-key-input"
+                    class="engine-input"
+                    autocomplete="off"
+                    placeholder="sk-or-v1-..."
+                    aria-label="OpenRouter API key"
+                  >
+                </div>
+                <label class="checkbox-label engine-remember-row" for="openrouter-remember-key">
+                  <input type="checkbox" id="openrouter-remember-key">
+                  <span>Remember key in this browser</span>
+                </label>
+                <div class="engine-actions">
+                  <button type="button" id="openrouter-save-key-btn" class="secondary-btn">Save Key</button>
+                </div>
+              </div>
+            </details>
+            <div id="openrouter-result-box" class="engine-result-box" role="status" aria-live="polite" hidden></div>
           </div>
-
-          <div id="puter-result-box" class="engine-result-box" role="status" aria-live="polite" hidden></div>
         </div>
 
         <!-- Tab 2: Offline (Gemma 4 E2B / E4B) -->
@@ -774,8 +836,13 @@
               <span class="ai-error-title" id="ai-error-title">Forge Agent Status</span>
             </div>
             <p id="ai-error-message" class="ai-error-message"></p>
-            <div class="ai-error-actions">
+            <div id="ai-error-actions" class="ai-error-actions">
               <button type="button" id="ai-retry-btn" class="secondary-btn">Retry</button>
+            </div>
+            <div id="ai-exhausted-actions" class="ai-exhausted-actions" hidden>
+              <button type="button" id="ai-recover-openrouter-btn" class="engine-btn-primary">Connect OpenRouter Free</button>
+              <button type="button" id="ai-recover-gemma-btn" class="secondary-btn">Switch to Offline Gemma 4</button>
+              <button type="button" id="ai-recover-endpoints-btn" class="secondary-btn">Manage Endpoints</button>
             </div>
             <details id="ai-error-details-wrap" class="ai-error-details-wrap" hidden>
               <summary>Technical details</summary>

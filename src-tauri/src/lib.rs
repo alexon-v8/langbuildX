@@ -7,7 +7,6 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::{Duration, Instant};
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 use tauri::Emitter;
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
@@ -292,6 +291,140 @@ async fn check_local_server(
     Ok(start.elapsed().as_millis() as u64)
 }
 
+#[cfg(desktop)]
+#[derive(Debug, Clone, Serialize)]
+struct OAuthCallbackPayload {
+    code: String,
+    provider: String,
+}
+
+#[cfg(desktop)]
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(h), Some(l)) = (
+                    (bytes[i + 1] as char).to_digit(16),
+                    (bytes[i + 2] as char).to_digit(16),
+                ) {
+                    out.push(((h << 4) | l) as u8);
+                    i += 3;
+                    continue;
+                }
+                out.push(bytes[i]);
+                i += 1;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(desktop)]
+fn extract_query_param(request_line: &str, key: &str) -> Option<String> {
+    let path = request_line.split_whitespace().nth(1)?;
+    let query = path.split_once('?')?.1;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(percent_decode(v));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+async fn start_oauth_loopback(app: tauri::AppHandle) -> Result<String, String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Failed to bind local OAuth loopback socket: {e}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("Failed to configure OAuth loopback socket: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to read OAuth loopback socket address: {e}"))?
+        .port();
+    let callback_url = format!("http://127.0.0.1:{port}/callback");
+
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break Some(stream),
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(_) => break None,
+            }
+        };
+
+        let Some(mut stream) = stream else {
+            return;
+        };
+
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+        let mut request_line = String::new();
+        {
+            let mut reader = BufReader::new(&stream);
+            let _ = reader.read_line(&mut request_line);
+        }
+
+        let code = extract_query_param(&request_line, "code");
+        let html = if code.is_some() {
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>langbuildX OAuth</title></head><body style=\"font-family:system-ui,sans-serif;text-align:center;padding:3rem;\"><h2>Connected to langbuildX &mdash; you can close this tab</h2></body></html>"
+        } else {
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>langbuildX OAuth</title></head><body style=\"font-family:system-ui,sans-serif;text-align:center;padding:3rem;\"><h2>Authorization incomplete</h2><p>No authorization code was received. You can close this tab and try again in langbuildX.</p></body></html>"
+        };
+
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            html.len(),
+            html
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+
+        if let Some(code) = code {
+            let _ = app.emit(
+                "oauth-callback",
+                OAuthCallbackPayload {
+                    code,
+                    provider: "openrouter".to_string(),
+                },
+            );
+        }
+    });
+
+    Ok(callback_url)
+}
+
+#[cfg(not(desktop))]
+#[tauri::command]
+async fn start_oauth_loopback(_app: tauri::AppHandle) -> Result<String, String> {
+    Err("Desktop OAuth loopback is only available on desktop platforms.".to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -331,6 +464,7 @@ pub fn run() {
             cancel_ai_request,
             check_local_server,
             take_pending_open_file,
+            start_oauth_loopback,
             ai_manager::detect_local_ai_binaries,
             ai_manager::start_managed_llama,
             ai_manager::start_managed_backend,

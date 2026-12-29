@@ -51,6 +51,27 @@ export const AI_PRESETS = [
     kind: "cloud",
     note: "Requires a DeepSeek API key.",
   },
+  {
+    id: "groq",
+    label: "Groq (Free Tier)",
+    baseUrl: "https://api.groq.com/openai/v1",
+    kind: "cloud",
+    note: "Fast free tier available — requires a Groq API key.",
+  },
+  {
+    id: "cerebras",
+    label: "Cerebras (Free Tier)",
+    baseUrl: "https://api.cerebras.ai/v1",
+    kind: "cloud",
+    note: "Fast free tier available — requires a Cerebras API key.",
+  },
+  {
+    id: "google-ai-studio",
+    label: "Google AI Studio (Gemini)",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    kind: "cloud",
+    note: "OpenAI-compatible Gemini endpoint — requires a Google AI Studio API key.",
+  },
 ];
 
 function getStorage(kind) {
