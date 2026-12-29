@@ -1,19 +1,30 @@
 /**
- * langbuildX — Active Brain Router & Silent Local Auto-Discovery (v2)
- * Strictly zero-dependency ES2022 module.
+ * langbuildX — Dual-Mode Auto-Switching AI Router (v2)
+ * Zero-dependency ES2022 module.
  *
- * Tiers:
- *   1. "builtin" — Forge Agent (coming soon)
- *   2. "local"   — Auto-discovered local OpenAI-compatible server (llama-server / Ollama / LM Studio)
- *   3. "custom"  — User-configured OpenAI-compatible API endpoint
+ * Routing modes:
+ *   - "auto"          — Online Puter.js when signed in; Offline Gemma 4 when offline;
+ *                       falls back to Local Server, Custom API, or "none".
+ *   - "puter"         — Explicit Online Puter.js (graceful offline fallback if offline).
+ *   - "gemma-offline" — Explicit Offline Gemma 4 (E2B / E4B via LiteRT-LM / OPFS / native).
+ *   - "local"         — Local OpenAI-compatible server (llama-server / Ollama / LM Studio).
+ *   - "custom"        — User-configured OpenAI-compatible API endpoint.
  */
 
-import { fetchModels } from "./ai-connector.js";
-import { FORGE_AGENT_UNAVAILABLE_MSG } from "./ai-agent.js";
+import { fetchModels, normalizeBaseUrl } from "./ai-connector.js";
+import { runPuterChat, CURATED_PUTER_MODELS } from "./ai-puter.js";
+import { runOfflineGemmaChat, GEMMA_MODELS } from "./ai-offline-gemma.js";
+import { aiFetch } from "./platform.js";
 
 export const BRAIN_STORAGE_KEY = "langbuildx_brain_v2";
 
-export const VALID_BRAINS = Object.freeze(["builtin", "local", "custom"]);
+export const VALID_BRAINS = Object.freeze([
+  "auto",
+  "puter",
+  "gemma-offline",
+  "local",
+  "custom",
+]);
 
 export const LOCAL_DISCOVERY_URLS = Object.freeze([
   "http://127.0.0.1:8080/v1",
@@ -33,14 +44,38 @@ function getLocalStorage() {
   }
 }
 
+function isCustomConfigured(engineConfig) {
+  return Boolean(
+    engineConfig &&
+      typeof engineConfig.baseUrl === "string" &&
+      engineConfig.baseUrl.trim() &&
+      typeof engineConfig.modelId === "string" &&
+      engineConfig.modelId.trim()
+  );
+}
+
+function shortModelName(modelId) {
+  const clean = String(modelId || "").trim();
+  if (!clean) return "Auto";
+  const parts = clean.split("/");
+  return parts[parts.length - 1] || clean;
+}
+
+function gemmaDisplayName(modelId) {
+  if (modelId && GEMMA_MODELS[modelId]) {
+    return modelId === "gemma-4-E4B" ? "Gemma 4 E4B" : "Gemma 4 E2B";
+  }
+  if (String(modelId || "").toLowerCase().includes("e4b")) return "Gemma 4 E4B";
+  return "Gemma 4 E2B";
+}
+
 /**
  * Load the persisted active brain selection.
- * Defaults to "builtin" on fresh load or corrupt/invalid value.
- * @returns {"builtin" | "local" | "custom"}
+ * Defaults to "auto" on fresh load or corrupt/invalid value.
  */
 export function loadActiveBrain() {
   const store = getLocalStorage();
-  if (!store) return "builtin";
+  if (!store) return "auto";
   try {
     const raw = store.getItem(BRAIN_STORAGE_KEY);
     if (raw && VALID_BRAINS.includes(raw)) {
@@ -49,13 +84,11 @@ export function loadActiveBrain() {
   } catch {
     // Ignore storage read errors.
   }
-  return "builtin";
+  return "auto";
 }
 
 /**
  * Persist the active brain selection.
- * @param {"builtin" | "local" | "custom"} brain
- * @returns {boolean}
  */
 export function saveActiveBrain(brain) {
   if (!VALID_BRAINS.includes(brain)) {
@@ -72,10 +105,94 @@ export function saveActiveBrain(brain) {
 }
 
 /**
- * Silently probe local OpenAI-compatible servers in parallel.
- * Never logs console noise and never throws.
- * @param {{ timeoutMs?: number }} [options]
- * @returns {Promise<Array<{ baseUrl: string, modelId: string, models: Array<{ id: string, label: string }>, latencyMs: number }>>}
+ * Resolve the effective AI provider given routing preference and live readiness.
+ * @returns {"puter" | "gemma-offline" | "local" | "custom" | "none"}
+ */
+export function resolveActiveProvider({
+  brain = "auto",
+  isOnline = globalThis.navigator?.onLine !== false,
+  puterSignedIn = false,
+  gemmaReady = false,
+  localServer = null,
+  engineConfig = null,
+} = {}) {
+  const mode = VALID_BRAINS.includes(brain) ? brain : "auto";
+  const hasLocal = Boolean(localServer?.baseUrl && String(localServer.baseUrl).trim());
+  const hasCustom = isCustomConfigured(engineConfig);
+
+  if (mode === "auto") {
+    if (isOnline && puterSignedIn) return "puter";
+    if (!isOnline && gemmaReady) return "gemma-offline";
+    if (hasLocal) return "local";
+    if (hasCustom) return "custom";
+    if (gemmaReady) return "gemma-offline";
+    return "none";
+  }
+
+  if (mode === "puter") {
+    if (isOnline) return "puter";
+    if (gemmaReady) return "gemma-offline";
+    if (hasLocal) return "local";
+    return "none";
+  }
+
+  if (mode === "gemma-offline") {
+    return "gemma-offline";
+  }
+
+  if (mode === "local") {
+    if (!isOnline && !hasLocal && gemmaReady) return "gemma-offline";
+    return "local";
+  }
+
+  if (mode === "custom") {
+    if (!isOnline && gemmaReady) return "gemma-offline";
+    return "custom";
+  }
+
+  return "none";
+}
+
+/**
+ * Format crisp pill label for the active brain.
+ */
+export function formatBrainLabel({
+  brain = "auto",
+  isOnline = globalThis.navigator?.onLine !== false,
+  puterSignedIn = false,
+  puterModel = CURATED_PUTER_MODELS[0],
+  gemmaReady = false,
+  gemmaModelId = "gemma-4-E2B",
+  localServer = null,
+  engineConfig = null,
+} = {}) {
+  const resolved = resolveActiveProvider({
+    brain,
+    isOnline,
+    puterSignedIn,
+    gemmaReady,
+    localServer,
+    engineConfig,
+  });
+
+  if (resolved === "puter") {
+    return `🌐 Puter: ${shortModelName(puterModel)}`;
+  }
+  if (resolved === "gemma-offline") {
+    return `⚡ Offline: ${gemmaDisplayName(gemmaModelId)}`;
+  }
+  if (resolved === "local") {
+    return "🧠 Local Server";
+  }
+  if (resolved === "custom") {
+    return "☁️ Custom API";
+  }
+  return "AI: Sign in or Download";
+}
+
+/**
+ * Explicitly probe local OpenAI-compatible servers in parallel.
+ * MUST ONLY be called on user click ("Scan Local Servers"), NEVER on boot.
  */
 export async function discoverLocalServers({ timeoutMs = 900 } = {}) {
   const probes = LOCAL_DISCOVERY_URLS.map(async (baseUrl) => {
@@ -105,31 +222,215 @@ export async function discoverLocalServers({ timeoutMs = 900 } = {}) {
   }
 }
 
-/**
- * Route a Forge Agent request through the active brain tier.
- * Honest placeholder while Forge Agent v2 is under construction.
- */
-export async function runWithActiveBrain() {
+async function runOpenAICompatibleChat({
+  provider,
+  baseUrl,
+  apiKey = "",
+  model,
+  messages = [],
+  tools,
+  stream = false,
+  signal,
+  onToken,
+}) {
+  const cleanBase = normalizeBaseUrl(baseUrl);
+  if (!cleanBase) {
+    return {
+      ok: false,
+      provider,
+      model: model || "",
+      text: "",
+      toolCalls: [],
+      error: "No server URL configured. Open Engine Settings → Advanced.",
+    };
+  }
+
+  const body = {
+    model: model || "default",
+    messages,
+    stream: Boolean(stream && !tools),
+  };
+  if (Array.isArray(tools) && tools.length > 0) {
+    body.tools = tools;
+  }
+
+  const headers = { "Content-Type": "application/json" };
+  if (apiKey && String(apiKey).trim()) {
+    headers.Authorization = `Bearer ${String(apiKey).trim()}`;
+  }
+
+  const res = await aiFetch(`${cleanBase}/chat/completions`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  if (!res || !res.ok) {
+    const status = res?.status ?? 0;
+    let detail = "";
+    try {
+      const rawErr = await res.text();
+      detail = rawErr.slice(0, 300);
+    } catch {
+      // Ignore body read failures.
+    }
+    return {
+      ok: false,
+      provider,
+      model: body.model,
+      text: "",
+      toolCalls: [],
+      error: `Request failed (HTTP ${status})${detail ? `: ${detail}` : "."}`,
+    };
+  }
+
+  const data = await res.json();
+  const choice = data?.choices?.[0];
+  const msg = choice?.message || {};
+  const text = typeof msg.content === "string" ? msg.content : "";
+  const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+  if (stream && typeof onToken === "function" && text) {
+    onToken(text);
+  }
+
   return {
-    ok: false,
-    aborted: false,
-    attempt: 0,
-    error: FORGE_AGENT_UNAVAILABLE_MSG,
-    lastDetails: "",
+    ok: true,
+    provider,
+    model: data?.model || body.model,
+    text,
+    toolCalls,
+    raw: data,
   };
 }
 
 /**
- * Format crisp pill label for the active brain.
+ * Unified chat entrypoint routing to Puter.js, Offline Gemma 4, Local Server, or Custom API.
  */
-export function formatBrainLabel({ brain = "builtin", localServer = null } = {}) {
-  const active = VALID_BRAINS.includes(brain) ? brain : "builtin";
-  if (active === "local") {
-    const modelId = typeof localServer?.modelId === "string" ? localServer.modelId.trim() : "";
-    return modelId ? `Local: ${modelId}` : "Local Server";
+export async function runChat({
+  brain = "auto",
+  messages = [],
+  tools,
+  stream = false,
+  signal,
+  onToken,
+  puterModel = CURATED_PUTER_MODELS[0],
+  gemmaModelId = "gemma-4-E2B",
+  localServer = null,
+  engineConfig = null,
+  isOnline = globalThis.navigator?.onLine !== false,
+  puterSignedIn = false,
+  gemmaReady = false,
+} = {}) {
+  const provider = resolveActiveProvider({
+    brain,
+    isOnline,
+    puterSignedIn,
+    gemmaReady,
+    localServer,
+    engineConfig,
+  });
+
+  if (provider === "none") {
+    return {
+      ok: false,
+      provider: "none",
+      model: "",
+      text: "",
+      toolCalls: [],
+      error: isOnline
+        ? "No AI engine ready yet. Sign in with Puter or download Offline Gemma 4 E2B in Engine Settings."
+        : "Offline with no cached model. Import a local .litertlm / .gguf file in Engine Settings.",
+    };
   }
-  if (active === "custom") {
-    return "Custom API";
+
+  if (provider === "puter") {
+    try {
+      const res = await runPuterChat({
+        model: puterModel || CURATED_PUTER_MODELS[0],
+        messages,
+        tools,
+        stream,
+        signal,
+        onToken,
+      });
+      return {
+        ...res,
+        provider: "puter",
+        model: res?.model || puterModel || CURATED_PUTER_MODELS[0],
+      };
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      return {
+        ok: false,
+        provider: "puter",
+        model: puterModel || "",
+        text: "",
+        toolCalls: [],
+        error: err?.message || "Puter chat request failed.",
+      };
+    }
   }
-  return "Forge Agent (Soon)";
+
+  if (provider === "gemma-offline") {
+    try {
+      const res = await runOfflineGemmaChat({
+        modelId: gemmaModelId || "gemma-4-E2B",
+        messages,
+        tools,
+        signal,
+        onToken,
+      });
+      return {
+        ...res,
+        provider: "gemma-offline",
+        model: gemmaModelId || "gemma-4-E2B",
+      };
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      return {
+        ok: false,
+        provider: "gemma-offline",
+        model: gemmaModelId || "gemma-4-E2B",
+        text: "",
+        toolCalls: [],
+        error: err?.message || "Offline Gemma 4 chat request failed.",
+      };
+    }
+  }
+
+  if (provider === "local") {
+    const baseUrl = localServer?.baseUrl || engineConfig?.baseUrl || "";
+    const model = localServer?.modelId || engineConfig?.modelId || "";
+    return runOpenAICompatibleChat({
+      provider: "local",
+      baseUrl,
+      apiKey: engineConfig?.apiKey || "",
+      model,
+      messages,
+      tools,
+      stream,
+      signal,
+      onToken,
+    });
+  }
+
+  return runOpenAICompatibleChat({
+    provider: "custom",
+    baseUrl: engineConfig?.baseUrl || "",
+    apiKey: engineConfig?.apiKey || "",
+    model: engineConfig?.modelId || "",
+    messages,
+    tools,
+    stream,
+    signal,
+    onToken,
+  });
+}
+
+/**
+ * Legacy helper alias kept for compatibility.
+ */
+export async function runWithActiveBrain(opts = {}) {
+  return runChat(opts);
 }

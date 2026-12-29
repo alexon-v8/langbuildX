@@ -15,7 +15,7 @@
       <header class="engine-drawer-header">
         <div class="engine-drawer-title-group">
           <h2 id="engine-drawer-title" class="engine-drawer-title">Engine Settings</h2>
-          <span id="engine-status-pill" class="engine-status-pill" data-status="offline" role="status" aria-live="polite">Offline</span>
+          <span id="engine-status-pill" class="engine-status-pill" data-status="offline" role="status" aria-live="polite">Ready</span>
         </div>
         <button type="button" id="engine-close-btn" class="icon-btn icon-btn-sm" aria-label="Close Engine Settings">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -25,11 +25,11 @@
       </header>
 
       <p class="engine-drawer-subtitle">
-        Connect a local neural model or custom OpenAI-compatible AI endpoint, and pick your workspace theme.
+        Auto-switches seamlessly between Online (Puter.js) and Offline (Gemma 4 E2B/E4B). Zero API keys required.
       </p>
       <div id="engine-native-badge" class="engine-native-badge" hidden>
         <span class="engine-native-dot" aria-hidden="true"></span>
-        <span>Native Mode — Direct AI Connection</span>
+        <span>Native Desktop Mode — Direct AI Connection</span>
       </div>
 
       <!-- Workspace Theme Selector -->
@@ -42,93 +42,162 @@
         </div>
       </div>
 
-      <!-- Active Brain Selector -->
+      <!-- Active Brain Routing Mode -->
       <div class="brain-selector-wrap">
-        <span class="engine-label">Active AI Brain</span>
-        <div id="brain-selector" class="brain-selector" role="radiogroup" aria-label="Choose active AI brain">
-          <button type="button" role="radio" class="brain-option" data-brain="builtin" aria-checked="true">
-            <span class="brain-option-icon" aria-hidden="true">⚡</span>
-            <span class="brain-option-copy">
-              <span class="brain-option-title">Forge Agent <span class="brain-option-tag">Default</span></span>
-              <span class="brain-option-desc">Next phase · Dynamic bundle authoring</span>
-            </span>
-          </button>
-          <button type="button" role="radio" class="brain-option" data-brain="local" aria-checked="false">
-            <span class="brain-option-icon" aria-hidden="true">🧠</span>
-            <span class="brain-option-copy">
-              <span class="brain-option-title">Auto Local Neural AI</span>
-              <span class="brain-option-desc">Desktop Sidecar or Detected Local Server</span>
-            </span>
-          </button>
-          <button type="button" role="radio" class="brain-option" data-brain="custom" aria-checked="false">
-            <span class="brain-option-icon" aria-hidden="true">☁️</span>
-            <span class="brain-option-copy">
-              <span class="brain-option-title">Custom AI Endpoint / Weights</span>
-              <span class="brain-option-desc">Any OpenAI-compatible URL, key, or .gguf</span>
-            </span>
-          </button>
+        <span class="engine-label">Routing Mode</span>
+        <div id="brain-selector" class="brain-mode-pills" role="radiogroup" aria-label="Choose active AI routing mode">
+          <button type="button" role="radio" class="brain-mode-pill" data-brain="auto" aria-checked="true" title="Online Puter.js when signed in, Offline Gemma 4 when offline">Auto</button>
+          <button type="button" role="radio" class="brain-mode-pill" data-brain="puter" aria-checked="false" title="Force Online Puter.js">Puter</button>
+          <button type="button" role="radio" class="brain-mode-pill" data-brain="gemma-offline" aria-checked="false" title="Force Offline Gemma 4">Gemma 4</button>
+          <button type="button" role="radio" class="brain-mode-pill" data-brain="local" aria-checked="false" title="Force Local Server">Local</button>
+          <button type="button" role="radio" class="brain-mode-pill" data-brain="custom" aria-checked="false" title="Force Custom OpenAI-compatible API">Custom</button>
         </div>
       </div>
 
-      <!-- Native Desktop 1-Click Local Neural AI Card -->
-      <div id="engine-native-ai-card" class="local-ai-card" hidden>
-        <div class="local-ai-card-head">
-          <span class="local-ai-card-title">1-Click Install &amp; Start Local Neural AI</span>
-          <div id="managed-llama-bins" class="local-ai-bins" aria-live="polite"></div>
-        </div>
-        <div class="local-ai-model-row">
-          <input
-            type="text"
-            id="managed-llama-model-input"
-            class="engine-input"
-            value="ggml-org/gemma-4-E2B-GGUF"
-            placeholder="ggml-org/gemma-4-E2B-GGUF or path/to/model.gguf"
-            spellcheck="false"
-            autocomplete="off"
-            aria-label="Hugging Face repo or local GGUF model path"
-          >
-          <button type="button" id="managed-llama-browse-btn" class="secondary-btn">Browse .gguf</button>
-        </div>
-        <div class="local-ai-actions">
-          <button type="button" id="managed-llama-start-btn" class="engine-btn-primary">Start Local AI</button>
-          <button type="button" id="managed-llama-stop-btn" class="secondary-btn" disabled>Stop</button>
-          <span id="managed-llama-status" class="local-ai-status" role="status" aria-live="polite">Idle</span>
-        </div>
-        <pre id="managed-llama-logs" class="local-ai-logs" hidden></pre>
-      </div>
-
-      <!-- Web Mode Local AI Note -->
-      <div id="engine-web-local-note" class="web-local-note">
-        <p class="web-local-note-text">
-          Browsers can't start local AI binaries directly due to sandbox limits. You can connect a running local server (Ollama, LM Studio, llama-server) or a Custom AI Link below.
-        </p>
-        <div id="engine-discovered-list" class="discovered-servers-list" hidden></div>
-      </div>
-
-      <div class="engine-tabs" role="tablist" aria-label="Engine setup modes">
+      <!-- 3-Tab Bar -->
+      <div class="engine-tabs engine-tabs-3" role="tablist" aria-label="Engine setup modes">
         <button
           type="button"
           role="tab"
-          id="engine-tab-link"
+          id="engine-tab-online"
           class="engine-tab"
           aria-selected="true"
-          aria-controls="engine-panel-link"
-          data-engine-tab="link"
-        >Connect a Link</button>
+          aria-controls="engine-panel-online"
+          data-engine-tab="online"
+        >Online (Puter.js)</button>
         <button
           type="button"
           role="tab"
-          id="engine-tab-local"
+          id="engine-tab-offline"
           class="engine-tab"
           aria-selected="false"
-          aria-controls="engine-panel-local"
-          data-engine-tab="local"
-        >Run Local Weights</button>
+          aria-controls="engine-panel-offline"
+          data-engine-tab="offline"
+        >Offline (Gemma 4)</button>
+        <button
+          type="button"
+          role="tab"
+          id="engine-tab-advanced"
+          class="engine-tab"
+          aria-selected="false"
+          aria-controls="engine-panel-advanced"
+          data-engine-tab="advanced"
+        >Advanced</button>
       </div>
 
       <div class="engine-drawer-body">
-        <!-- Tab 1: Connect a Link -->
-        <div role="tabpanel" id="engine-panel-link" aria-labelledby="engine-tab-link" class="engine-panel">
+        <!-- Tab 1: Online (Puter.js) -->
+        <div role="tabpanel" id="engine-panel-online" aria-labelledby="engine-tab-online" class="engine-panel">
+          <div class="engine-card puter-auth-card">
+            <div class="puter-auth-head">
+              <div>
+                <h3 class="engine-card-title">Free Frontier AI via Puter.js</h3>
+                <p class="engine-card-desc">Sign in once in a popup to unlock coding models online with zero API keys.</p>
+              </div>
+              <span id="puter-user-badge" class="engine-meta-pill" hidden></span>
+            </div>
+            <div class="engine-actions">
+              <button type="button" id="puter-signin-btn" class="engine-btn-primary">Sign in with Puter</button>
+              <button type="button" id="puter-signout-btn" class="secondary-btn" hidden>Sign out</button>
+            </div>
+            <p class="engine-hint">
+              SDK loads lazily only when you sign in (never on offline boot). If popup auth is blocked in a restricted mobile WebView, switch to <strong>Offline (Gemma 4)</strong> or <strong>Advanced</strong>.
+            </p>
+          </div>
+
+          <div class="engine-field">
+            <div class="engine-label-row">
+              <label class="engine-label" for="puter-model-select">Model</label>
+              <button type="button" id="puter-refresh-models-btn" class="engine-inline-btn">Refresh List</button>
+            </div>
+            <select id="puter-model-select" class="engine-input engine-select" aria-label="Select Puter AI model"></select>
+          </div>
+
+          <div class="engine-actions">
+            <button type="button" id="puter-test-btn" class="secondary-btn">Quick Test Chat</button>
+          </div>
+
+          <div id="puter-result-box" class="engine-result-box" role="status" aria-live="polite" hidden></div>
+        </div>
+
+        <!-- Tab 2: Offline (Gemma 4 E2B / E4B) -->
+        <div role="tabpanel" id="engine-panel-offline" aria-labelledby="engine-tab-offline" class="engine-panel" hidden>
+          <div id="offline-hw-badge" class="offline-hw-badge" aria-live="polite">
+            <span class="hw-pill">Checking hardware…</span>
+          </div>
+
+          <div id="offline-isolation-warning" class="offline-advisory" role="status" hidden></div>
+
+          <div id="offline-model-cards" class="offline-model-cards"></div>
+
+          <div id="offline-progress-wrap" class="offline-progress-wrap" hidden>
+            <div class="offline-progress-head">
+              <span id="offline-progress-label" class="offline-progress-label">Downloading…</span>
+              <button type="button" id="offline-cancel-btn" class="engine-inline-btn">Cancel</button>
+            </div>
+            <div class="offline-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="offline-progress-track">
+              <div id="offline-progress-bar" class="offline-progress-bar"></div>
+            </div>
+          </div>
+
+          <div class="engine-card offline-import-card">
+            <div class="engine-card-title-row">
+              <h3 class="engine-card-title">Import Local <code>.litertlm</code> File</h3>
+            </div>
+            <p class="engine-card-desc">Streams directly from disk into browser OPFS cache without loading the whole file into RAM.</p>
+            <div class="engine-actions">
+              <input type="file" id="offline-import-input" accept=".litertlm" hidden>
+              <button type="button" id="offline-import-btn" class="secondary-btn">Import .litertlm…</button>
+              <select id="offline-import-model-select" class="engine-input engine-select-sm" aria-label="Target Gemma model slot">
+                <option value="gemma-4-E2B">Save as Gemma 4 E2B</option>
+                <option value="gemma-4-E4B">Save as Gemma 4 E4B</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="offline-result-box" class="engine-result-box" role="status" aria-live="polite" hidden></div>
+
+          <!-- Native Desktop 1-Click Local Neural AI Card -->
+          <div id="engine-native-ai-card" class="local-ai-card" hidden>
+            <div class="local-ai-card-head">
+              <span class="local-ai-card-title">Desktop Native 1-Click Launch</span>
+              <div id="managed-llama-bins" class="local-ai-bins" aria-live="polite"></div>
+            </div>
+            <div class="local-ai-model-row">
+              <input
+                type="text"
+                id="managed-llama-model-input"
+                class="engine-input"
+                value="ggml-org/gemma-4-E2B-GGUF"
+                placeholder="ggml-org/gemma-4-E2B-GGUF or path/to/model.gguf"
+                spellcheck="false"
+                autocomplete="off"
+                aria-label="Hugging Face repo or local GGUF/litertlm model path"
+              >
+              <button type="button" id="managed-llama-browse-btn" class="secondary-btn">Browse…</button>
+            </div>
+            <div class="local-ai-actions">
+              <button type="button" id="managed-litert-start-btn" class="engine-btn-primary">Launch litert-lm</button>
+              <button type="button" id="managed-llama-start-btn" class="secondary-btn">Launch llama-server</button>
+              <button type="button" id="managed-llama-stop-btn" class="secondary-btn" disabled>Stop</button>
+            </div>
+            <span id="managed-llama-status" class="local-ai-status" role="status" aria-live="polite">Idle</span>
+            <pre id="managed-llama-logs" class="local-ai-logs" hidden></pre>
+          </div>
+        </div>
+
+        <!-- Tab 3: Advanced (Custom AI / Local Bridge) -->
+        <div role="tabpanel" id="engine-panel-advanced" aria-labelledby="engine-tab-advanced" class="engine-panel" hidden>
+          <div id="engine-web-local-note" class="web-local-note">
+            <div class="local-scan-row">
+              <p class="web-local-note-text">
+                Scan localhost for running Ollama, LM Studio, or llama-server instances (only runs when clicked).
+              </p>
+              <button type="button" id="engine-scan-local-btn" class="secondary-btn">Scan Local Servers</button>
+            </div>
+            <div id="engine-discovered-list" class="discovered-servers-list" hidden></div>
+          </div>
+
           <div class="engine-field">
             <span class="engine-label">Quick Presets</span>
             <div id="engine-presets" class="engine-presets" aria-label="Provider quick presets"></div>
@@ -205,12 +274,11 @@
           </div>
 
           <div id="engine-result-box" class="engine-result-box" role="status" aria-live="polite" hidden></div>
-        </div>
 
-        <!-- Tab 2: Run Local Weights -->
-        <div role="tabpanel" id="engine-panel-local" aria-labelledby="engine-tab-local" class="engine-panel" hidden>
+          <div class="engine-divider"></div>
+
           <div class="engine-field">
-            <label class="engine-label" for="engine-hf-input">Hugging Face Repo ID or Local .gguf Path</label>
+            <label class="engine-label" for="engine-hf-input">HF / Local .gguf Command Builder</label>
             <input
               type="text"
               id="engine-hf-input"
@@ -224,7 +292,7 @@
 
           <div id="engine-local-commands" class="engine-local-commands"></div>
 
-          <button type="button" id="engine-connect-8080-btn" class="engine-btn-primary engine-btn-full">
+          <button type="button" id="engine-connect-8080-btn" class="secondary-btn engine-btn-full">
             Connect to localhost:8080
           </button>
         </div>
@@ -374,7 +442,7 @@
         title="Engine Settings — connect an optional AI or change theme"
       >
         <span id="engine-status-dot" class="engine-status-dot" data-status="offline" aria-hidden="true"></span>
-        <span>Engine</span>
+        <span id="engine-btn-label">Engine</span>
       </button>
 
       <!-- Forge Agent toggle button -->
@@ -575,10 +643,10 @@
                   type="button"
                   id="ai-brain-pill"
                   class="ai-brain-pill"
-                  data-brain="builtin"
+                  data-brain="auto"
                   title="Switch active AI brain in Engine Settings"
                   aria-label="Active AI brain. Click to switch."
-                >Forge Agent</button>
+                >AI: Sign in or Download</button>
                 <kbd id="ai-shortcut-hint" class="ai-kbd-hint">Ctrl+Shift+A</kbd>
               </div>
               <button type="button" id="ai-panel-close-btn" class="icon-btn icon-btn-sm" aria-label="Close Forge Agent panel" title="Close (Esc)">
@@ -597,11 +665,12 @@
             </div>
 
             <div id="ai-empty-state" class="ai-empty-state" hidden>
-              <p class="ai-empty-title" id="ai-empty-title">Connect an AI engine</p>
-              <p class="ai-empty-desc" id="ai-empty-desc">Configure a Local Neural AI server or Custom AI endpoint in Engine Settings.</p>
+              <p class="ai-empty-title" id="ai-empty-title">Choose your AI engine</p>
+              <p class="ai-empty-desc" id="ai-empty-desc">Sign in with Puter to unlock free frontier AI online — or download Offline Gemma 4 E2B.</p>
               <div class="ai-empty-actions">
-                <button type="button" id="ai-connect-engine-btn" class="engine-btn-primary">Open Engine Settings</button>
-                <button type="button" id="ai-use-builtin-btn" class="secondary-btn">Use Default</button>
+                <button type="button" id="ai-signin-puter-btn" class="engine-btn-primary">Sign in with Puter</button>
+                <button type="button" id="ai-download-gemma-btn" class="secondary-btn">Offline Gemma 4 E2B</button>
+                <button type="button" id="ai-connect-engine-btn" class="secondary-btn">Engine Settings</button>
               </div>
             </div>
 

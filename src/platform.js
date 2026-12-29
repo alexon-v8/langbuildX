@@ -362,19 +362,48 @@ export async function launchLlamaServer(_args) {
 }
 
 /**
- * Detect whether `llama-server` or `ollama` binaries are available on PATH.
- * In browser mode, returns `{ llama_server: false, ollama: false }`.
- * @returns {Promise<{ llama_server: boolean, ollama: boolean }>}
+ * Detect whether `litert-lm`, `llama-server`, or `ollama` binaries are available on PATH.
+ * In browser mode, returns `{ litert_lm: false, llama_server: false, ollama: false }`.
+ * @returns {Promise<{ litert_lm: boolean, llama_server: boolean, ollama: boolean }>}
  */
 export async function detectLocalAiBinaries() {
   const invoke = isNative ? getInvoke() : null;
   if (!invoke) {
-    return { llama_server: false, ollama: false };
+    return { litert_lm: false, llama_server: false, ollama: false };
   }
   const result = await invoke("detect_local_ai_binaries");
   return {
+    litert_lm: Boolean(result?.litert_lm),
     llama_server: Boolean(result?.llama_server),
     ollama: Boolean(result?.ollama),
+  };
+}
+
+/**
+ * Start a managed desktop AI backend (`"llama-server"` or `"litert-lm"`) with strictly validated args.
+ * In browser mode, returns a safe non-throwing unsupported status object.
+ * @param {"llama-server" | "litert-lm"} backend
+ * @param {string[]} args
+ * @returns {Promise<{ pid: number | null, port: number | null, status: string, error?: string }>}
+ */
+export async function startManagedBackend(backend = "llama-server", args = []) {
+  const invoke = isNative ? getInvoke() : null;
+  if (!invoke) {
+    return {
+      pid: null,
+      port: null,
+      status: "unsupported",
+      error: `Managed local ${backend} runtime is only available in the desktop app.`,
+    };
+  }
+  const result = await invoke("start_managed_backend", {
+    backend: String(backend),
+    args: Array.isArray(args) ? args.map(String) : [],
+  });
+  return {
+    pid: typeof result?.pid === "number" ? result.pid : null,
+    port: typeof result?.port === "number" ? result.port : null,
+    status: typeof result?.status === "string" ? result.status : "starting",
   };
 }
 

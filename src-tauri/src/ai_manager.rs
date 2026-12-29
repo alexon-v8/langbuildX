@@ -15,6 +15,7 @@ const SHELL_METACHARS: &[char] = &[';', '&', '|', '`', '$', '<', '>', '\n', '\r'
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LocalAiBinaries {
+    pub litert_lm: bool,
     pub llama_server: bool,
     pub ollama: bool,
 }
@@ -109,6 +110,76 @@ pub fn validate_llama_args(args: &[String]) -> Result<Vec<String>, String> {
                         if ngl > 999 {
                             return Err(format!(
                                 "GPU layer count '{ngl}' out of allowed range (0..=999)."
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+
+                validated.push(flag.to_string());
+                validated.push(value.to_string());
+                i += 2;
+            }
+            _ => {
+                return Err(format!("Disallowed or unknown flag: '{flag}'."));
+            }
+        }
+    }
+
+    Ok(validated)
+}
+
+/// Strictly validate arguments destined for `litert-lm`.
+/// Only whitelists `-m`, `--model`, `--port`, `--backend`, and `--max-tokens`
+/// with bounded values and rejects shell metacharacters.
+pub fn validate_litert_args(args: &[String]) -> Result<Vec<String>, String> {
+    let mut validated = Vec::with_capacity(args.len());
+    let mut i = 0;
+
+    while i < args.len() {
+        let flag = args[i].as_str();
+        match flag {
+            "-m" | "--model" | "--port" | "--backend" | "--max-tokens" => {
+                let Some(value) = args.get(i + 1) else {
+                    return Err(format!("Flag '{flag}' requires a value."));
+                };
+                if value.is_empty() {
+                    return Err(format!("Flag '{flag}' value cannot be empty."));
+                }
+                if contains_shell_metachar(value) {
+                    return Err(format!(
+                        "Flag '{flag}' value contains disallowed shell metacharacters."
+                    ));
+                }
+
+                match flag {
+                    "--port" => {
+                        let port: u16 = value.parse().map_err(|_| {
+                            format!("Invalid port '{value}': must be an integer in 1024..=65535.")
+                        })?;
+                        if port < 1024 {
+                            return Err(format!(
+                                "Port '{port}' out of allowed range (1024..=65535)."
+                            ));
+                        }
+                    }
+                    "--max-tokens" => {
+                        let max_tokens: u32 = value.parse().map_err(|_| {
+                            format!(
+                                "Invalid max tokens '{value}': must be an integer in 1..=131072."
+                            )
+                        })?;
+                        if !(1..=131072).contains(&max_tokens) {
+                            return Err(format!(
+                                "Max tokens '{max_tokens}' out of allowed range (1..=131072)."
+                            ));
+                        }
+                    }
+                    "--backend" => {
+                        let lower = value.to_ascii_lowercase();
+                        if !matches!(lower.as_str(), "cpu" | "gpu" | "npu" | "auto") {
+                            return Err(format!(
+                                "Invalid backend '{value}': must be one of cpu, gpu, npu, auto."
                             ));
                         }
                     }
@@ -235,6 +306,7 @@ pub fn detect_local_ai_binaries() -> LocalAiBinaries {
     #[cfg(desktop)]
     {
         LocalAiBinaries {
+            litert_lm: find_binary_on_path("litert-lm"),
             llama_server: find_binary_on_path("llama-server"),
             ollama: find_binary_on_path("ollama"),
         }
@@ -242,6 +314,7 @@ pub fn detect_local_ai_binaries() -> LocalAiBinaries {
     #[cfg(not(desktop))]
     {
         LocalAiBinaries {
+            litert_lm: false,
             llama_server: false,
             ollama: false,
         }
@@ -249,16 +322,26 @@ pub fn detect_local_ai_binaries() -> LocalAiBinaries {
 }
 
 #[tauri::command]
-pub fn start_managed_llama(
+pub fn start_managed_backend(
+    backend: String,
     args: Vec<String>,
     state: tauri::State<'_, AiRuntimeManager>,
 ) -> Result<StartManagedLlamaResult, String> {
-    let validated = validate_llama_args(&args)?;
+    let (binary_name, validated) = match backend.trim() {
+        "llama-server" => ("llama-server", validate_llama_args(&args)?),
+        "litert-lm" => ("litert-lm", validate_litert_args(&args)?),
+        other => {
+            return Err(format!(
+                "Unsupported managed backend '{other}': expected 'llama-server' or 'litert-lm'."
+            ));
+        }
+    };
 
     #[cfg(desktop)]
     {
         let port = extract_flag_value(&validated, "--port").and_then(|v| v.parse::<u16>().ok());
         let model_id = extract_flag_value(&validated, "-hf")
+            .or_else(|| extract_flag_value(&validated, "--model"))
             .or_else(|| extract_flag_value(&validated, "-m"))
             .map(ToOwned::to_owned);
 
@@ -272,12 +355,12 @@ pub fn start_managed_llama(
             guard.recent_logs.clear();
         }
 
-        let mut child = Command::new("llama-server")
+        let mut child = Command::new(binary_name)
             .args(&validated)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Failed to start llama-server: {e}"))?;
+            .map_err(|e| format!("Failed to start {binary_name}: {e}"))?;
 
         let pid = child.id();
         let stdout = child.stdout.take();
@@ -331,9 +414,19 @@ pub fn start_managed_llama(
 
     #[cfg(not(desktop))]
     {
-        let _ = (validated, state);
-        Err("Managed local llama-server runtime is only supported on desktop platforms.".to_string())
+        let _ = (binary_name, validated, state);
+        Err(format!(
+            "Managed local {backend} runtime is only supported on desktop platforms."
+        ))
     }
+}
+
+#[tauri::command]
+pub fn start_managed_llama(
+    args: Vec<String>,
+    state: tauri::State<'_, AiRuntimeManager>,
+) -> Result<StartManagedLlamaResult, String> {
+    start_managed_backend("llama-server".to_string(), args, state)
 }
 
 #[tauri::command]
@@ -448,5 +541,40 @@ mod tests {
         let mgr = AiRuntimeManager::default();
         mgr.shutdown();
         mgr.shutdown();
+    }
+
+    #[test]
+    fn validate_litert_accepts_valid_args() {
+        let args = s(&[
+            "--model",
+            "gemma-4-E2B.litertlm",
+            "--port",
+            "8081",
+            "--backend",
+            "gpu",
+            "--max-tokens",
+            "4096",
+        ]);
+        let res = validate_litert_args(&args);
+        assert_eq!(res.unwrap(), args);
+    }
+
+    #[test]
+    fn validate_litert_rejects_unknown_flags() {
+        assert!(validate_litert_args(&s(&["--exec", "id"])).is_err());
+        assert!(validate_litert_args(&s(&["-hf", "repo"])).is_err());
+    }
+
+    #[test]
+    fn validate_litert_rejects_shell_metacharacters() {
+        assert!(validate_litert_args(&s(&["-m", "foo; rm -rf /"])).is_err());
+        assert!(validate_litert_args(&s(&["--model", "$(whoami)"])).is_err());
+        assert!(validate_litert_args(&s(&["--model", "a|b"])).is_err());
+    }
+
+    #[test]
+    fn validate_litert_rejects_out_of_range_port() {
+        assert!(validate_litert_args(&s(&["--port", "80"])).is_err());
+        assert!(validate_litert_args(&s(&["--port", "99999"])).is_err());
     }
 }

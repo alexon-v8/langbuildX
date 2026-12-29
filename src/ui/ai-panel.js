@@ -1,14 +1,15 @@
 /**
- * langbuildX — Forge Agent Panel (Phase 1 Stub)
- * Zero hardcoded presets or IR references. Preserves the collapsible AI panel,
- * brain status pill, Engine Settings link, and local neural server discovery.
- * Shows an honest status notice until the Forge Agent wires up in the next phase.
+ * langbuildX — Forge Agent / AI Architect Panel
+ * Zero hardcoded presets or IR references. Shows the live auto-switching Brain Pill,
+ * 1-click Puter sign-in or Offline Gemma 4 E2B download prompt card when unconfigured,
+ * and clean offline guidance when no cached model is available.
+ * NOTE: Never runs localhost probes on boot.
  */
 
 import {
   formatBrainLabel,
+  resolveActiveProvider,
   saveActiveBrain,
-  discoverLocalServers,
 } from "../ai-router.js";
 import {
   getState,
@@ -17,10 +18,16 @@ import {
   setStatus,
   showToast,
 } from "../state.js";
-import { isAiEngineConfigured, openEngineDrawer } from "./engine-drawer.js";
+import {
+  getResolvedBrainContext,
+  isAiEngineConfigured,
+  openEngineDrawer,
+  handlePuterSignInDirect,
+  syncTopbarEnginePill,
+} from "./engine-drawer.js";
 
 const FORGE_NOTICE =
-  "Forge Agent is coming soon. Create an Empty Skeleton in Pro IDE or import a .lbx language pack to get started.";
+  "Forge Agent builder loop is wired to the active AI engine in the next phase. Your active provider is ready to test inside Engine Settings.";
 
 const dom = {};
 let hooks = {
@@ -28,34 +35,40 @@ let hooks = {
 };
 
 function isActiveBrainReady() {
-  const state = getState();
-  if (state.brain === "builtin") return true;
-  if (state.brain === "local") return Boolean(state.localServer?.baseUrl || isAiEngineConfigured());
-  return isAiEngineConfigured();
+  const ctx = getResolvedBrainContext();
+  const provider = resolveActiveProvider(ctx);
+  if (provider === "puter") return Boolean(ctx.isOnline && ctx.puterSignedIn);
+  if (provider === "gemma-offline") return Boolean(ctx.gemmaReady);
+  if (provider === "local") return Boolean(ctx.localServer?.baseUrl || isAiEngineConfigured());
+  if (provider === "custom") return isAiEngineConfigured();
+  return false;
 }
 
 export function syncBrainPill() {
   if (!dom.aiBrainPill) return;
-  const state = getState();
-  const label = formatBrainLabel({
-    brain: state.brain,
-    localServer: state.localServer,
-    engineConfig: state.engine,
-  });
+  const ctx = getResolvedBrainContext();
+  const provider = resolveActiveProvider(ctx);
+  const label = formatBrainLabel(ctx);
   dom.aiBrainPill.textContent = label;
-  dom.aiBrainPill.dataset.brain = state.brain;
+  dom.aiBrainPill.dataset.brain = provider;
   dom.aiBrainPill.setAttribute("aria-label", `Active AI brain: ${label}. Click to switch.`);
+  syncTopbarEnginePill();
 }
 
 export function syncLocalReadyBanner() {
   if (!dom.aiLocalReadyBanner) return;
   const state = getState();
   const first = state.discoveredLocalServers?.[0];
-  const shouldShow = Boolean(first && state.brain === "builtin" && !state.ai.dismissedLocalBanner);
+  const shouldShow = Boolean(
+    first &&
+      state.brain !== "local" &&
+      !isActiveBrainReady() &&
+      !state.ai.dismissedLocalBanner
+  );
   dom.aiLocalReadyBanner.hidden = !shouldShow;
   if (shouldShow && dom.aiLocalReadyText) {
     const model = first.modelId || "Local Model";
-    dom.aiLocalReadyText.textContent = `Local Neural AI Ready (${model}) — Switch to Neural?`;
+    dom.aiLocalReadyText.textContent = `Local Neural AI Ready (${model}) — Switch to Local?`;
   }
 }
 
@@ -63,19 +76,50 @@ export function syncAiConnectionState() {
   syncBrainPill();
   syncLocalReadyBanner();
   if (!dom.aiEmptyState || !dom.aiConnectedState) return;
-  const state = getState();
+  const ctx = getResolvedBrainContext();
+  const provider = resolveActiveProvider(ctx);
   const ready = isActiveBrainReady();
+
   dom.aiEmptyState.hidden = ready;
   dom.aiConnectedState.hidden = !ready;
+
   if (!ready && dom.aiEmptyTitle && dom.aiEmptyDesc) {
-    if (state.brain === "local") {
+    if (!ctx.isOnline && !ctx.gemmaReady) {
+      dom.aiEmptyTitle.textContent = "Offline — no cached model loaded";
+      dom.aiEmptyDesc.textContent =
+        "Import a local .litertlm or .gguf file in Engine Settings → Offline to run Gemma 4 completely offline.";
+      if (dom.aiSigninPuterBtn) dom.aiSigninPuterBtn.hidden = true;
+      if (dom.aiDownloadGemmaBtn) {
+        dom.aiDownloadGemmaBtn.hidden = false;
+        dom.aiDownloadGemmaBtn.textContent = "Import Local .litertlm";
+      }
+    } else if (provider === "local") {
       dom.aiEmptyTitle.textContent = "Start or detect a Local Neural AI server";
       dom.aiEmptyDesc.textContent =
-        "No local server (llama-server, Ollama, or LM Studio) is active yet. Open Engine Settings to start one.";
-    } else {
+        "No local server (llama-server, Ollama, or LM Studio) is active yet. Open Engine Settings → Advanced to scan.";
+      if (dom.aiSigninPuterBtn) dom.aiSigninPuterBtn.hidden = !ctx.isOnline;
+      if (dom.aiDownloadGemmaBtn) {
+        dom.aiDownloadGemmaBtn.hidden = false;
+        dom.aiDownloadGemmaBtn.textContent = "Offline Gemma 4 E2B";
+      }
+    } else if (provider === "custom") {
       dom.aiEmptyTitle.textContent = "Connect a custom AI endpoint";
       dom.aiEmptyDesc.textContent =
-        "Add a Server URL and Model ID in Engine Settings.";
+        "Add a Server URL and Model ID in Engine Settings → Advanced.";
+      if (dom.aiSigninPuterBtn) dom.aiSigninPuterBtn.hidden = !ctx.isOnline;
+      if (dom.aiDownloadGemmaBtn) {
+        dom.aiDownloadGemmaBtn.hidden = false;
+        dom.aiDownloadGemmaBtn.textContent = "Offline Gemma 4 E2B";
+      }
+    } else {
+      dom.aiEmptyTitle.textContent = "Unlock free AI in one click";
+      dom.aiEmptyDesc.textContent =
+        "Sign in with Puter to unlock free frontier AI online — or download Offline Gemma 4 E2B.";
+      if (dom.aiSigninPuterBtn) dom.aiSigninPuterBtn.hidden = !ctx.isOnline;
+      if (dom.aiDownloadGemmaBtn) {
+        dom.aiDownloadGemmaBtn.hidden = false;
+        dom.aiDownloadGemmaBtn.textContent = "Offline Gemma 4 E2B";
+      }
     }
   }
 }
@@ -120,7 +164,7 @@ export function showForgeNotice(promptText = "") {
     if (dom.aiErrorDetailsWrap) dom.aiErrorDetailsWrap.hidden = true;
     dom.aiErrorCard.hidden = false;
   }
-  setStatus("Forge Agent coming soon", "warn");
+  setStatus("Engine ready", "ready");
   showToast(FORGE_NOTICE, "info");
 }
 
@@ -148,8 +192,9 @@ export function initAiPanel(options = {}) {
   dom.aiEmptyState = document.getElementById("ai-empty-state");
   dom.aiEmptyTitle = document.getElementById("ai-empty-title");
   dom.aiEmptyDesc = document.getElementById("ai-empty-desc");
+  dom.aiSigninPuterBtn = document.getElementById("ai-signin-puter-btn");
+  dom.aiDownloadGemmaBtn = document.getElementById("ai-download-gemma-btn");
   dom.aiConnectEngineBtn = document.getElementById("ai-connect-engine-btn");
-  dom.aiUseBuiltinBtn = document.getElementById("ai-use-builtin-btn");
   dom.aiConnectedState = document.getElementById("ai-connected-state");
   dom.aiPromptInput = document.getElementById("ai-prompt-input");
   dom.aiSubmitBtn = document.getElementById("ai-submit-btn");
@@ -169,15 +214,13 @@ export function initAiPanel(options = {}) {
     dom.aiArchitectBtn.focus();
   });
 
-  dom.aiBrainPill?.addEventListener("click", openEngineDrawer);
-  dom.aiConnectEngineBtn?.addEventListener("click", openEngineDrawer);
-  dom.aiUseBuiltinBtn?.addEventListener("click", () => {
-    const state = getState();
-    state.brain = "builtin";
-    saveActiveBrain("builtin");
-    emit("brain-changed", "builtin");
-    syncAiConnectionState();
-    showToast("Switched to default mode.", "info");
+  dom.aiBrainPill?.addEventListener("click", () => openEngineDrawer());
+  dom.aiConnectEngineBtn?.addEventListener("click", () => openEngineDrawer());
+  dom.aiSigninPuterBtn?.addEventListener("click", () => {
+    handlePuterSignInDirect();
+  });
+  dom.aiDownloadGemmaBtn?.addEventListener("click", () => {
+    openEngineDrawer("offline");
   });
 
   dom.aiSwitchLocalBtn?.addEventListener("click", () => {
@@ -208,20 +251,7 @@ export function initAiPanel(options = {}) {
 
   subscribe("engine-config-changed", syncAiConnectionState);
   subscribe("brain-changed", syncAiConnectionState);
+  subscribe("network-changed", syncAiConnectionState);
   subscribe("local-servers-discovered", syncAiConnectionState);
   syncAiConnectionState();
-
-  setTimeout(() => {
-    discoverLocalServers({ timeoutMs: 900 })
-      .then((servers) => {
-        if (!Array.isArray(servers)) return;
-        const state = getState();
-        state.discoveredLocalServers = servers;
-        if (servers.length > 0 && !state.localServer) {
-          state.localServer = servers[0];
-        }
-        emit("local-servers-discovered", servers);
-      })
-      .catch(() => {});
-  }, 400);
 }

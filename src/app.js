@@ -371,6 +371,13 @@ function init() {
     else if (e.key === "Escape" && !document.querySelector("dialog[open]") && state.ai.open) { e.preventDefault(); setAiPanelOpen(false); }
   });
   window.addEventListener("resize", applyWorkspaceView);
+  const handleNetworkChange = () => {
+    const online = typeof navigator !== "undefined" ? navigator.onLine !== false : true;
+    state.isOnline = online;
+    emit("network-changed", online);
+  };
+  window.addEventListener("online", handleNetworkChange);
+  window.addEventListener("offline", handleNetworkChange);
   listenOpenLangpack((file) => { if (file?.content) importLangpackText(file.content, file.name || "opened.lbx"); });
 
   const saved = loadWorkspaceState();

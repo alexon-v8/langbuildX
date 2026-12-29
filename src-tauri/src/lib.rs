@@ -333,6 +333,7 @@ pub fn run() {
             take_pending_open_file,
             ai_manager::detect_local_ai_binaries,
             ai_manager::start_managed_llama,
+            ai_manager::start_managed_backend,
             ai_manager::stop_managed_llama,
             ai_manager::get_managed_llama_status,
         ])
