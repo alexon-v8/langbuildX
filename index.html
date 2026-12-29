@@ -4,49 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <title>langbuildX — Invent Your Own Coding Language</title>
+  <title>langbuildX — Dynamic Language Studio</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='8' fill='%231d222d' stroke='%236ea8fe' stroke-width='1.5'/%3E%3Cpath d='M9.5 10L6 14L9.5 18' stroke='%236ea8fe' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3Cpath d='M18.5 10L22 14L18.5 18' stroke='%234ade80' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3Cpath d='M15.5 8.5L12.5 19.5' stroke='%23edf2f7' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <!-- First-Visit Welcome Overlay (Native modal dialog) -->
-  <dialog id="welcome-dialog" class="welcome-dialog" closedby="any" aria-labelledby="welcome-title">
-    <div class="welcome-inner">
-      <div class="welcome-header">
-        <div class="brand-mark brand-mark-lg" aria-hidden="true">
-          <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
-            <rect width="28" height="28" rx="8" fill="#1d222d" stroke="rgba(110,168,254,0.45)" stroke-width="1.25"/>
-            <path d="M9.5 10L6 14L9.5 18" stroke="#6ea8fe" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M18.5 10L22 14L18.5 18" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M15.5 8.5L12.5 19.5" stroke="#edf2f7" stroke-width="1.8" stroke-linecap="round"/>
-          </svg>
-          <span>langbuild<strong>X</strong></span>
-        </div>
-        <button type="button" id="welcome-close-btn" class="icon-btn" aria-label="Close welcome dialog">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <path d="M18 6L6 18M6 6l12 12"/>
-          </svg>
-        </button>
-      </div>
-
-      <h1 id="welcome-title" class="welcome-title">Invent your own coding language in seconds.</h1>
-      <p class="welcome-subtitle">Pick a starter language below to see it run live — or start from scratch and design your own words, scripts, and symbols.</p>
-
-      <div id="welcome-cards" class="welcome-cards">
-        <!-- Populated by app.js from PRESETS -->
-      </div>
-
-      <div class="welcome-footer">
-        <button type="button" id="start-scratch-btn" class="link-btn">+ Start from scratch</button>
-        <label class="checkbox-label">
-          <input type="checkbox" id="dont-show-again">
-          <span>Don't show this again</span>
-        </label>
-      </div>
-    </div>
-  </dialog>
-
-  <!-- Phase 3: Universal "Connect Any AI" Engine Settings Drawer (never auto-opens) -->
+  <!-- Engine Settings Drawer (never auto-opens) -->
   <dialog id="engine-drawer" class="engine-drawer" closedby="any" aria-labelledby="engine-drawer-title">
     <div class="engine-drawer-inner">
       <header class="engine-drawer-header">
@@ -62,14 +25,14 @@
       </header>
 
       <p class="engine-drawer-subtitle">
-        Built-In Auto-AI works instantly offline. Upgrade anytime to a local neural model or custom AI endpoint.
+        Connect a local neural model or custom OpenAI-compatible AI endpoint, and pick your workspace theme.
       </p>
       <div id="engine-native-badge" class="engine-native-badge" hidden>
         <span class="engine-native-dot" aria-hidden="true"></span>
         <span>Native Mode — Direct AI Connection</span>
       </div>
 
-      <!-- Phase 9: Workspace Theme Selector -->
+      <!-- Workspace Theme Selector -->
       <div class="theme-selector-wrap">
         <span class="engine-label">Appearance Theme</span>
         <div id="theme-selector" class="theme-selector" role="radiogroup" aria-label="Choose color theme">
@@ -79,15 +42,15 @@
         </div>
       </div>
 
-      <!-- Phase 8: Top Active Brain Selector -->
+      <!-- Active Brain Selector -->
       <div class="brain-selector-wrap">
         <span class="engine-label">Active AI Brain</span>
         <div id="brain-selector" class="brain-selector" role="radiogroup" aria-label="Choose active AI brain">
           <button type="button" role="radio" class="brain-option" data-brain="builtin" aria-checked="true">
             <span class="brain-option-icon" aria-hidden="true">⚡</span>
             <span class="brain-option-copy">
-              <span class="brain-option-title">Built-In Auto-AI <span class="brain-option-tag">Default</span></span>
-              <span class="brain-option-desc">Instant Offline · 0 MB · Synthesis &amp; Auto-Fix</span>
+              <span class="brain-option-title">Forge Agent <span class="brain-option-tag">Default</span></span>
+              <span class="brain-option-desc">Next phase · Dynamic bundle authoring</span>
             </span>
           </button>
           <button type="button" role="radio" class="brain-option" data-brain="local" aria-checked="false">
@@ -107,7 +70,7 @@
         </div>
       </div>
 
-      <!-- Phase 8: Native Desktop 1-Click Local Neural AI Card -->
+      <!-- Native Desktop 1-Click Local Neural AI Card -->
       <div id="engine-native-ai-card" class="local-ai-card" hidden>
         <div class="local-ai-card-head">
           <span class="local-ai-card-title">1-Click Install &amp; Start Local Neural AI</span>
@@ -134,10 +97,10 @@
         <pre id="managed-llama-logs" class="local-ai-logs" hidden></pre>
       </div>
 
-      <!-- Phase 8: Calm Web Mode Local AI Note -->
+      <!-- Web Mode Local AI Note -->
       <div id="engine-web-local-note" class="web-local-note">
         <p class="web-local-note-text">
-          Browsers can't start local AI binaries directly due to sandbox limits. You can use <strong>Built-In Auto-AI</strong> offline right now, auto-switch to a running local server (Ollama, LM Studio, llama-server), or connect a Custom AI Link below.
+          Browsers can't start local AI binaries directly due to sandbox limits. You can connect a running local server (Ollama, LM Studio, llama-server) or a Custom AI Link below.
         </p>
         <div id="engine-discovered-list" class="discovered-servers-list" hidden></div>
       </div>
@@ -168,9 +131,7 @@
         <div role="tabpanel" id="engine-panel-link" aria-labelledby="engine-tab-link" class="engine-panel">
           <div class="engine-field">
             <span class="engine-label">Quick Presets</span>
-            <div id="engine-presets" class="engine-presets" aria-label="Provider quick presets">
-              <!-- Populated by app.js from AI_PRESETS -->
-            </div>
+            <div id="engine-presets" class="engine-presets" aria-label="Provider quick presets"></div>
           </div>
 
           <div class="engine-field">
@@ -261,9 +222,7 @@
             <p class="engine-hint">Paste a repo like <code>ggml-org/gemma-4-E2B-GGUF</code>, a full Hugging Face URL, or a local <code>.gguf</code> file path.</p>
           </div>
 
-          <div id="engine-local-commands" class="engine-local-commands">
-            <!-- Populated dynamically by app.js from buildLocalWeightCommands() -->
-          </div>
+          <div id="engine-local-commands" class="engine-local-commands"></div>
 
           <button type="button" id="engine-connect-8080-btn" class="engine-btn-primary engine-btn-full">
             Connect to localhost:8080
@@ -273,27 +232,27 @@
     </div>
   </dialog>
 
-  <!-- Phase 4: Reset Demo Confirmation Dialog -->
+  <!-- Reset Workspace Confirmation Dialog -->
   <dialog id="reset-confirm-dialog" class="confirm-dialog" closedby="any" aria-labelledby="reset-confirm-title">
     <div class="confirm-dialog-inner">
-      <h2 id="reset-confirm-title" class="confirm-dialog-title">Reset demo to defaults?</h2>
+      <h2 id="reset-confirm-title" class="confirm-dialog-title">Clear workspace?</h2>
       <p class="confirm-dialog-desc">
-        This clears your saved language rules and editor code in this browser and reloads the default <strong>English-Like</strong> preset.
+        This clears your saved language bundle and editor code in this browser and returns to the Blank-Slate Launcher.
       </p>
       <div class="confirm-dialog-actions">
         <button type="button" id="reset-cancel-btn" class="secondary-btn" autofocus>Cancel</button>
-        <button type="button" id="reset-confirm-btn" class="danger-btn">Reset to Defaults</button>
+        <button type="button" id="reset-confirm-btn" class="danger-btn">Clear Workspace</button>
       </div>
     </div>
   </dialog>
 
-  <!-- Hidden file input for .langpack.json / .lbx import -->
-  <input type="file" id="import-langpack-input" accept=".json,.langpack.json,.lbx" hidden>
+  <!-- Hidden file input for .lbx / .json import -->
+  <input type="file" id="import-langpack-input" accept=".lbx,.json" hidden>
 
   <!-- Top Bar (56px) -->
   <header class="topbar">
     <div class="topbar-left">
-      <button type="button" id="brand-home-btn" class="brand-btn" title="Open Welcome Guide">
+      <button type="button" id="brand-home-btn" class="brand-btn" title="Return to Blank-Slate Launcher">
         <span class="brand-mark">
           <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
             <rect width="28" height="28" rx="8" fill="#1d222d" stroke="rgba(110,168,254,0.45)" stroke-width="1.25"/>
@@ -310,13 +269,10 @@
         id="lang-name-input"
         class="lang-name-pill"
         aria-label="Language name"
-        value="English-Like"
+        placeholder="Untitled Language"
+        value=""
         spellcheck="false"
       >
-
-      <select id="preset-select" class="preset-select" aria-label="Choose starter preset">
-        <!-- Populated by app.js -->
-      </select>
     </div>
 
     <div class="topbar-center">
@@ -336,7 +292,7 @@
         </svg>
       </button>
 
-      <!-- Phase 9: Dual-Mode Workspace Switcher -->
+      <!-- Dual-Mode Workspace Switcher -->
       <div class="mode-switcher" id="mode-switcher" role="group" aria-label="Workspace mode">
         <button type="button" class="mode-btn" id="mode-simple-btn" data-workspace-mode="simple" aria-pressed="true" title="Simple Studio Mode (Ctrl+Alt+P)">Simple</button>
         <button type="button" class="mode-btn" id="mode-pro-btn" data-workspace-mode="pro" aria-pressed="false" title="Pro IDE Mode (Ctrl+Alt+P)">Pro IDE</button>
@@ -353,7 +309,7 @@
 
       <span id="status-pill" class="status-pill" data-state="ready" role="status" aria-live="polite">Ready</span>
 
-      <!-- Phase 9: Command Palette trigger (accessible on desktop & mobile) -->
+      <!-- Command Palette trigger -->
       <button type="button" id="cmd-palette-btn" class="icon-btn" title="Command Palette (Ctrl+Shift+P)" aria-label="Open Command Palette">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="11" cy="11" r="7"/>
@@ -376,7 +332,7 @@
             <polyline points="7 10 12 15 17 10"/>
             <line x1="12" y1="15" x2="12" y2="3"/>
           </svg>
-          <span>Save/Export</span>
+          <span>Bundle</span>
           <svg class="caret-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="6 9 12 15 18 9"/>
           </svg>
@@ -384,66 +340,116 @@
 
         <div id="save-export-dropdown" class="dropdown-menu" role="menu" aria-labelledby="save-export-btn" hidden>
           <button type="button" role="menuitem" id="export-langpack-btn" class="dropdown-item">
-            <span class="dropdown-item-title">Export Language (.langpack.json)</span>
-            <span class="dropdown-item-desc">Save your rules, operators &amp; sample code</span>
+            <span class="dropdown-item-title">Export Language Pack (.lbx)</span>
+            <span class="dropdown-item-desc">Save manifest, compiler, runtime, tests &amp; code</span>
           </button>
           <button type="button" role="menuitem" id="import-langpack-btn" class="dropdown-item">
-            <span class="dropdown-item-title">Import Language (.langpack.json)</span>
-            <span class="dropdown-item-desc">Load a saved language file (or drag &amp; drop)</span>
+            <span class="dropdown-item-title">Open Language Pack (.lbx)</span>
+            <span class="dropdown-item-desc">Load a .lbx or .json language bundle</span>
+          </button>
+          <button type="button" role="menuitem" id="new-skeleton-btn" class="dropdown-item">
+            <span class="dropdown-item-title">New Empty Skeleton</span>
+            <span class="dropdown-item-desc">Start a clean language bundle in Pro IDE</span>
           </button>
           <div class="dropdown-divider" role="separator"></div>
           <button type="button" role="menuitem" id="export-html-btn" class="dropdown-item">
-            <span class="dropdown-item-title">Download Runnable App (.html)</span>
+            <span class="dropdown-item-title">Download Standalone App (.html)</span>
             <span class="dropdown-item-desc">Single offline HTML file with your program</span>
           </button>
           <div class="dropdown-divider" role="separator"></div>
           <button type="button" role="menuitem" id="reset-demo-btn" class="dropdown-item dropdown-item-danger">
-            <span class="dropdown-item-title">Reset Demo</span>
-            <span class="dropdown-item-desc">Clear saved work and restore English-Like</span>
+            <span class="dropdown-item-title">Clear Workspace</span>
+            <span class="dropdown-item-desc">Return to the Blank-Slate Launcher</span>
           </button>
         </div>
       </div>
 
-      <!-- Active Phase 3 Engine button (always visible on desktop/laptop) -->
+      <!-- Engine button -->
       <button
         type="button"
         id="engine-btn"
         class="engine-topbar-btn"
         aria-haspopup="dialog"
         aria-controls="engine-drawer"
-        title="Engine Settings — connect an optional AI (works offline too)"
+        title="Engine Settings — connect an optional AI or change theme"
       >
         <span id="engine-status-dot" class="engine-status-dot" data-status="offline" aria-hidden="true"></span>
         <span>Engine</span>
       </button>
 
-      <!-- Active Phase 4 AI Architect toggle button -->
+      <!-- Forge Agent toggle button -->
       <button
         type="button"
         id="ai-architect-btn"
         class="ai-architect-topbar-btn"
         aria-expanded="false"
         aria-controls="ai-architect-panel"
-        title="Toggle AI Architect (Ctrl+Shift+A)"
+        title="Toggle Forge Agent (Ctrl+Shift+A)"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
         </svg>
-        <span>AI Architect</span>
+        <span>Forge</span>
       </button>
     </div>
   </header>
 
+  <!-- Blank-Slate Launcher (shown when state.bundle === null) -->
+  <main id="blank-slate-launcher" class="blank-slate-launcher" aria-labelledby="launcher-heading">
+    <div class="launcher-card">
+      <div class="brand-mark brand-mark-lg" aria-hidden="true">
+        <svg width="32" height="32" viewBox="0 0 28 28" fill="none">
+          <rect width="28" height="28" rx="8" fill="#1d222d" stroke="rgba(110,168,254,0.45)" stroke-width="1.25"/>
+          <path d="M9.5 10L6 14L9.5 18" stroke="#6ea8fe" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M18.5 10L22 14L18.5 18" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M15.5 8.5L12.5 19.5" stroke="#edf2f7" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+        <span>langbuild<strong>X</strong></span>
+      </div>
+
+      <h1 id="launcher-heading" class="launcher-heading">What programming language do you want to build?</h1>
+      <p class="launcher-subtitle">
+        A blank-slate host for any language bundle — custom compiler, runtime, syntax, tests, canvas, audio, and declarative views running in an isolated Web Worker.
+      </p>
+
+      <form id="launcher-prompt-form" class="launcher-prompt-form">
+        <textarea
+          id="launcher-prompt-input"
+          class="launcher-prompt-input"
+          rows="3"
+          placeholder="Describe any language — e.g., a genetics DNA/Punnett language, a 2D game script, a chemistry balancer..."
+          aria-label="Describe the programming language you want to build"
+        ></textarea>
+        <div class="launcher-prompt-footer">
+          <button type="submit" id="launcher-submit-btn" class="engine-btn-primary launcher-submit-btn">
+            Ask Forge Agent
+          </button>
+        </div>
+      </form>
+
+      <div id="launcher-forge-notice" class="launcher-forge-notice" role="status" aria-live="polite" hidden></div>
+
+      <div class="launcher-secondary-actions">
+        <button type="button" id="launcher-open-lbx-btn" class="secondary-btn launcher-action-btn">
+          Open <code>.lbx</code> Language Pack
+        </button>
+        <button type="button" id="launcher-new-skeleton-btn" class="secondary-btn launcher-action-btn">
+          Create Empty Skeleton in Pro IDE
+        </button>
+      </div>
+    </div>
+  </main>
+
   <!-- Narrow viewport (<960px) pane switcher -->
-  <nav class="mobile-tabs" role="tablist" aria-label="Workspace panes">
-    <button type="button" role="tab" id="mob-tab-rules" data-pane="rules" aria-selected="false">Build</button>
+  <nav class="mobile-tabs" role="tablist" aria-label="Workspace panes" hidden>
+    <button type="button" role="tab" id="mob-tab-guide" data-pane="guide" aria-selected="false">Guide</button>
     <button type="button" role="tab" id="mob-tab-code" data-pane="code" aria-selected="true">Code</button>
     <button type="button" role="tab" id="mob-tab-output" data-pane="output" aria-selected="false">Output</button>
   </nav>
 
-  <!-- Main 3-Pane Workspace -->
-  <main id="workspace" class="workspace" data-active-pane="code">
-    <!-- Drag-and-drop overlay for .langpack.json import -->
+  <!-- Main 3-Pane Workspace (Simple Mode) -->
+  <main id="workspace" class="workspace" data-active-pane="code" hidden>
+    <!-- Drag-and-drop overlay for .lbx import -->
     <div id="drop-zone-overlay" class="drop-zone-overlay" hidden aria-hidden="true">
       <div class="drop-zone-card">
         <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -451,125 +457,36 @@
           <polyline points="17 8 12 3 7 8"/>
           <line x1="12" y1="3" x2="12" y2="15"/>
         </svg>
-        <p class="drop-zone-title">Drop your .langpack.json file</p>
-        <p class="drop-zone-sub">We'll validate and load your language rules automatically</p>
+        <p class="drop-zone-title">Drop your .lbx language pack</p>
+        <p class="drop-zone-sub">We'll validate the manifest and ask before running custom code</p>
       </div>
     </div>
 
-    <!-- Left Pane (30%): Visual Rule Builder -->
-    <section id="pane-rules" class="pane pane-rules" aria-labelledby="rules-heading">
+    <!-- Left Pane: Dynamic Language Guide -->
+    <section id="pane-rules" class="pane pane-rules" aria-labelledby="guide-heading">
       <div class="pane-header">
-        <h2 id="rules-heading" class="pane-title">Language Rules</h2>
-        <span id="block-style-badge" class="meta-badge">indent</span>
+        <h2 id="guide-heading" class="pane-title">Language Guide</h2>
+        <span id="lang-ext-badge" class="meta-badge">no bundle</span>
       </div>
 
-      <!-- Phase 7: Language Purpose / Capabilities Chip Bar -->
-      <div class="capability-bar" aria-label="Language purpose and capabilities">
-        <span class="capability-label">Purpose</span>
-        <div id="capability-chips" class="capability-chips"></div>
-      </div>
+      <div id="language-guide-body" class="pane-body language-guide-body"></div>
 
-      <!-- Quick Style Bar (pinned at top of Left Pane) -->
-      <div class="quick-style-bar" aria-label="Language style settings">
-        <label class="style-toggle" title="Toggle whether keywords care about UPPERCASE vs lowercase">
-          <input type="checkbox" id="style-case-sensitive">
-          <span>Case Sensitive</span>
-        </label>
-
-        <label class="style-field" for="style-comment-prefix">
-          <span class="style-field-label">Comment</span>
-          <input
-            type="text"
-            id="style-comment-prefix"
-            class="style-input style-input-sm"
-            placeholder="#"
-            spellcheck="false"
-            aria-label="Comment prefix"
-          >
-        </label>
-
-        <label class="style-field" for="style-block-style">
-          <span class="style-field-label">Blocks</span>
-          <select id="style-block-style" class="style-select" aria-label="Block style">
-            <option value="indent">Indentation</option>
-            <option value="end_keyword">End word</option>
-            <option value="braces">Braces { }</option>
-            <option value="section_headers">Section Headers [ ]</option>
-          </select>
-        </label>
-
-        <label class="style-field" id="style-end-keyword-wrap" for="style-end-keyword" hidden>
-          <span class="style-field-label">End word</span>
-          <input
-            type="text"
-            id="style-end-keyword"
-            class="style-input style-input-sm"
-            placeholder="end"
-            spellcheck="false"
-            aria-label="Block end keyword"
-          >
-        </label>
-
-        <div class="style-field" id="style-braces-wrap" hidden>
-          <span class="style-field-label">Tokens</span>
-          <input
-            type="text"
-            id="style-open-token"
-            class="style-input style-input-xs"
-            placeholder="{"
-            spellcheck="false"
-            aria-label="Block open token"
-          >
-          <input
-            type="text"
-            id="style-close-token"
-            class="style-input style-input-xs"
-            placeholder="}"
-            spellcheck="false"
-            aria-label="Block close token"
-          >
-        </div>
-
-        <div class="style-sep-row" aria-label="Statement separator">
-          <span class="style-field-label">Separator</span>
-          <div class="sep-toggle" role="group" aria-label="Statement separator style">
-            <button type="button" class="sep-btn" data-separator="newline" aria-pressed="true">Newline</button>
-            <button type="button" class="sep-btn" data-separator="semicolon" aria-pressed="false">Semicolon ;</button>
-            <button type="button" class="sep-btn" data-separator="arrow" aria-pressed="false">Arrow -&gt;</button>
-          </div>
-        </div>
-
-        <div id="syntax-preview-badge" class="syntax-preview-box" aria-live="polite">
-          <span class="syntax-preview-label">Preview</span>
-          <code id="syntax-preview-code" class="syntax-preview-code"></code>
-        </div>
-      </div>
-
-      <!-- Collapsible Accordion Categories -->
-      <div id="rules-scroll" class="pane-body rules-body">
-        <div id="rules-accordions" class="rules-accordions">
-          <!-- Populated dynamically by app.js -->
-        </div>
-      </div>
-
-      <!-- Sticky Bottom Cheat-Sheet Strip -->
-      <div class="cheatsheet-strip" aria-label="Quick insert cheat-sheet">
+      <!-- Sticky Bottom Quick-Insert Cheat-Sheet Strip -->
+      <div class="cheatsheet-strip" aria-label="Quick insert snippets">
         <div class="cheatsheet-header">
-          <span class="cheatsheet-label">Cheat-Sheet</span>
+          <span class="cheatsheet-label">Snippets</span>
           <span class="cheatsheet-hint">Click to insert</span>
         </div>
-        <div id="cheatsheet-chips" class="cheatsheet-chips">
-          <!-- Populated dynamically by app.js -->
-        </div>
+        <div id="cheatsheet-chips" class="cheatsheet-chips"></div>
       </div>
     </section>
 
-    <div class="resize-gutter" id="gutter-left" role="separator" aria-orientation="vertical" aria-label="Resize Language Rules pane" tabindex="0"></div>
+    <div class="resize-gutter" id="gutter-left" role="separator" aria-orientation="vertical" aria-label="Resize Language Guide pane" tabindex="0"></div>
 
-    <!-- Center Pane (40%): Code Editor + Collapsible Bottom Strip -->
+    <!-- Center Pane: Code Editor + Collapsible Bottom Strip -->
     <section id="pane-code" class="pane pane-code" aria-labelledby="editor-heading">
       <div class="pane-header">
-        <h2 id="editor-heading" class="pane-title">Try Your Language</h2>
+        <h2 id="editor-heading" class="pane-title">Editor</h2>
         <span id="editor-hint" class="header-meta">Tab = 2 spaces</span>
       </div>
 
@@ -584,7 +501,7 @@
             autocapitalize="off"
             autocomplete="off"
             autocorrect="off"
-            aria-label="Write a program in your custom language"
+            aria-label="Write a program in the loaded language"
           ></textarea>
         </div>
       </div>
@@ -594,7 +511,7 @@
         <div class="strip-bar">
           <div class="strip-tabs" role="tablist" aria-label="Inspector tabs">
             <button type="button" role="tab" id="tab-js" class="strip-tab" aria-selected="true" data-strip-tab="js">Generated JS</button>
-            <button type="button" role="tab" id="tab-json" class="strip-tab" aria-selected="false" data-strip-tab="json">Language JSON</button>
+            <button type="button" role="tab" id="tab-json" class="strip-tab" aria-selected="false" data-strip-tab="json">Manifest JSON</button>
             <button type="button" role="tab" id="tab-tests" class="strip-tab" aria-selected="false" data-strip-tab="tests">Auto-Tests</button>
           </div>
           <button type="button" id="toggle-strip-btn" class="icon-btn icon-btn-sm" aria-label="Collapse inspector strip" aria-expanded="true" title="Toggle bottom inspector">
@@ -620,7 +537,7 @@
           <div role="tabpanel" id="panel-tests" aria-labelledby="tab-tests" class="strip-panel" hidden>
             <div class="strip-panel-inner">
               <div class="tests-toolbar">
-                <span id="tests-summary" class="helper-text">Ready to run preset tests</span>
+                <span id="tests-summary" class="helper-text">No tests defined</span>
                 <button type="button" id="run-tests-btn" class="secondary-btn">Run All Tests</button>
               </div>
               <div id="tests-results" class="tests-results"></div>
@@ -632,23 +549,20 @@
 
     <div class="resize-gutter" id="gutter-right" role="separator" aria-orientation="vertical" aria-label="Resize Result pane" tabindex="0"></div>
 
-    <!-- Right Pane (30%): Result (Adaptive Capability Tabs) -->
+    <!-- Right Pane: Generic Host Output Panel -->
     <section id="pane-output" class="pane pane-output" aria-labelledby="result-heading">
       <div class="pane-header pane-header-result">
         <h2 id="result-heading" class="pane-title">Result</h2>
         <div class="segmented segmented-wrap" role="tablist" aria-label="Result view mode">
           <button type="button" role="tab" class="seg-btn" id="view-output" data-result-mode="output" aria-selected="false">Output</button>
           <button type="button" role="tab" class="seg-btn" id="view-canvas" data-result-mode="canvas" aria-selected="false">Canvas</button>
-          <button type="button" role="tab" class="seg-btn" id="view-both" data-result-mode="both" aria-selected="true">Both</button>
-          <button type="button" role="tab" class="seg-btn" id="view-story" data-result-mode="story" aria-selected="false" hidden>Play Story</button>
-          <button type="button" role="tab" class="seg-btn" id="view-data" data-result-mode="data" aria-selected="false" hidden>Data &amp; Chart</button>
-          <button type="button" role="tab" class="seg-btn" id="view-audio" data-result-mode="audio" aria-selected="false" hidden>Audio Player</button>
-          <button type="button" role="tab" class="seg-btn" id="view-rules" data-result-mode="rules" aria-selected="false" hidden>Event Simulator</button>
+          <button type="button" role="tab" class="seg-btn" id="view-views" data-result-mode="views" aria-selected="false">Views</button>
+          <button type="button" role="tab" class="seg-btn" id="view-all" data-result-mode="all" aria-selected="true">All</button>
         </div>
       </div>
 
-      <!-- Phase 4: Collapsible AI Architect Panel -->
-      <aside id="ai-architect-panel" class="ai-panel" data-open="false" aria-label="AI Architect" inert>
+      <!-- Collapsible Forge Agent Panel -->
+      <aside id="ai-architect-panel" class="ai-panel" data-open="false" aria-label="Forge Agent" inert>
         <div class="ai-panel-clip">
           <div class="ai-panel-inner">
             <div class="ai-panel-header">
@@ -656,25 +570,24 @@
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ai-sparkle-icon">
                   <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
                 </svg>
-                <span class="ai-panel-title">AI Architect</span>
+                <span class="ai-panel-title">Forge Agent</span>
                 <button
                   type="button"
                   id="ai-brain-pill"
                   class="ai-brain-pill"
                   data-brain="builtin"
                   title="Switch active AI brain in Engine Settings"
-                  aria-label="Active AI brain: Auto-AI (Offline). Click to switch."
-                >⚡ Auto-AI (Offline)</button>
+                  aria-label="Active AI brain. Click to switch."
+                >Forge Agent</button>
                 <kbd id="ai-shortcut-hint" class="ai-kbd-hint">Ctrl+Shift+A</kbd>
               </div>
-              <button type="button" id="ai-panel-close-btn" class="icon-btn icon-btn-sm" aria-label="Close AI Architect panel" title="Close AI Architect (Esc)">
+              <button type="button" id="ai-panel-close-btn" class="icon-btn icon-btn-sm" aria-label="Close Forge Agent panel" title="Close (Esc)">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
                   <path d="M18 6L6 18M6 6l12 12"/>
                 </svg>
               </button>
             </div>
 
-            <!-- Phase 8: Friendly banner when local neural server is detected while on builtin -->
             <div id="ai-local-ready-banner" class="ai-local-ready-banner" role="status" aria-live="polite" hidden>
               <span id="ai-local-ready-text" class="ai-local-ready-text">Local Neural AI Ready — Switch to Neural?</span>
               <div class="ai-local-ready-actions">
@@ -683,75 +596,39 @@
               </div>
             </div>
 
-            <!-- Empty State (only shown when brain is custom/local and not yet configured) -->
             <div id="ai-empty-state" class="ai-empty-state" hidden>
-              <p class="ai-empty-title" id="ai-empty-title">Connect an AI engine to design rules</p>
-              <p class="ai-empty-desc" id="ai-empty-desc">
-                Configure a Local Neural AI server or Custom AI endpoint in Engine Settings — or switch back to Built-In Auto-AI for instant offline editing.
-              </p>
+              <p class="ai-empty-title" id="ai-empty-title">Connect an AI engine</p>
+              <p class="ai-empty-desc" id="ai-empty-desc">Configure a Local Neural AI server or Custom AI endpoint in Engine Settings.</p>
               <div class="ai-empty-actions">
-                <button type="button" id="ai-connect-engine-btn" class="engine-btn-primary">
-                  Open Engine Settings
-                </button>
-                <button type="button" id="ai-use-builtin-btn" class="secondary-btn">
-                  Use Auto-AI (Offline)
-                </button>
+                <button type="button" id="ai-connect-engine-btn" class="engine-btn-primary">Open Engine Settings</button>
+                <button type="button" id="ai-use-builtin-btn" class="secondary-btn">Use Default</button>
               </div>
             </div>
 
-            <!-- Connected State (unlocked by default with Built-In Auto-AI!) -->
             <div id="ai-connected-state" class="ai-connected-state">
-              <div id="ai-starter-chips" class="ai-starter-chips" aria-label="Starter prompts">
-                <!-- Populated by app.js from STARTER_PROMPTS -->
-              </div>
-
               <div class="ai-form">
                 <textarea
                   id="ai-prompt-input"
                   class="ai-prompt-input"
                   rows="2"
-                  placeholder="Describe a rule or language style you want to invent…"
-                  aria-label="Describe changes for AI Architect"
+                  placeholder="Describe any language you want Forge Agent to build…"
+                  aria-label="Describe a language for Forge Agent"
                 ></textarea>
                 <div class="ai-form-actions">
-                  <button type="button" id="ai-submit-btn" class="engine-btn-primary">Ask Architect</button>
-                  <button type="button" id="ai-cancel-btn" class="secondary-btn" hidden>Cancel</button>
+                  <button type="button" id="ai-submit-btn" class="engine-btn-primary">Ask Forge Agent</button>
                 </div>
               </div>
 
-              <!-- Agent Step Tracker -->
-              <div id="ai-step-tracker" class="ai-step-tracker" role="status" aria-live="polite" hidden>
-                <div class="ai-steps-row">
-                  <span class="ai-step-pill" data-step="drafting">1. Drafting rules</span>
-                  <span class="ai-step-pill" data-step="validating">2. Checking grammar</span>
-                  <span class="ai-step-pill" data-step="testing">3. Running tests</span>
-                  <span class="ai-step-pill" data-step="ready">4. Ready</span>
-                </div>
-                <span id="ai-retry-pill" class="ai-retry-pill" hidden>Fixing issue (1/3)</span>
-              </div>
+              <div id="ai-step-tracker" class="ai-step-tracker" role="status" aria-live="polite" hidden></div>
+              <div id="ai-preview-card" class="ai-preview-card" hidden></div>
 
-              <!-- Safe Apply Preview Card -->
-              <div id="ai-preview-card" class="ai-preview-card" hidden>
-                <div class="ai-preview-head">
-                  <span class="ai-preview-title">Proposed Changes</span>
-                  <span id="ai-preview-tests-badge" class="ai-tests-badge" data-ok="true">Tests: 0/0 passed</span>
-                </div>
-                <p id="ai-preview-explanation" class="ai-preview-explanation"></p>
-                <div id="ai-preview-diff" class="ai-preview-diff"></div>
-                <div class="ai-preview-actions">
-                  <button type="button" id="ai-apply-btn" class="ai-apply-btn">Apply to Language</button>
-                  <button type="button" id="ai-discard-btn" class="secondary-btn">Discard</button>
-                </div>
-              </div>
-
-              <!-- Failure / Error Card -->
               <div id="ai-error-card" class="ai-error-card" role="alert" hidden>
                 <div class="ai-error-head">
-                  <span class="ai-error-title">Couldn't finish that change</span>
+                  <span class="ai-error-title">Forge Agent Status</span>
                 </div>
                 <p id="ai-error-message" class="ai-error-message"></p>
                 <div class="ai-error-actions">
-                  <button type="button" id="ai-retry-btn" class="secondary-btn">Try Again</button>
+                  <button type="button" id="ai-retry-btn" class="secondary-btn">Retry</button>
                 </div>
                 <details id="ai-error-details-wrap" class="ai-error-details-wrap" hidden>
                   <summary>Technical details</summary>
@@ -763,31 +640,27 @@
         </div>
       </aside>
 
-      <!-- Phase 4: Undo Last AI Change Bar -->
+      <!-- Undo Bar -->
       <div id="ai-undo-bar" class="ai-undo-bar" role="status" aria-live="polite" hidden>
-        <span class="ai-undo-text">AI changes applied</span>
-        <div class="ai-undo-actions">
-          <button type="button" id="ai-undo-btn" class="ai-undo-btn">Undo Last AI Change</button>
-          <button type="button" id="ai-undo-dismiss-btn" class="ai-undo-dismiss" aria-label="Dismiss undo bar" title="Dismiss">×</button>
-        </div>
+        <span class="ai-undo-text">Changes applied</span>
+        <button type="button" id="ai-undo-btn" class="ai-undo-btn">Undo</button>
       </div>
 
-      <!-- Phase 6: JS-Macro Trust Confirmation Banner -->
-      <div id="js-macro-trust-banner" class="js-macro-trust-banner" role="alert" hidden>
+      <!-- .lbx Bundle Trust Confirmation Banner -->
+      <div id="bundle-trust-banner" class="js-macro-trust-banner" role="alert" hidden>
         <div class="js-macro-trust-head">
-          <span class="js-macro-trust-title">This language pack contains custom JavaScript macros</span>
+          <span class="js-macro-trust-title">Untrusted language pack — review before running</span>
         </div>
-        <p id="js-macro-trust-desc" class="js-macro-trust-desc">
-          Macros with <code>expandMode: "js"</code> can run custom code when compiling. Review before running.
+        <p id="bundle-trust-desc" class="js-macro-trust-desc">
+          This <code>.lbx</code> bundle contains executable <code>lang/compiler.js</code> and <code>lang/runtime.js</code> code. It will run inside an isolated Web Worker only after you trust it.
         </p>
-        <div id="js-macro-trust-list" class="js-macro-trust-list"></div>
         <div class="js-macro-trust-actions">
-          <button type="button" id="js-macro-trust-btn" class="js-macro-trust-btn">Trust &amp; Enable</button>
-          <button type="button" id="js-macro-strip-btn" class="secondary-btn">Strip JS Macros</button>
+          <button type="button" id="bundle-trust-btn" class="js-macro-trust-btn">Trust &amp; Run</button>
+          <button type="button" id="bundle-inspect-btn" class="secondary-btn">Inspect in Pro IDE</button>
         </div>
       </div>
 
-      <div class="pane-body result-body" id="result-body" data-mode="both">
+      <div class="pane-body result-body" id="result-body" data-mode="all">
         <div id="error-card-container"></div>
 
         <div id="output-section" class="result-section">
@@ -798,7 +671,7 @@
                 <circle cx="12" cy="12" r="9"/>
                 <path d="M10 8.5l5 3.5-5 3.5v-7z"/>
               </svg>
-              <p>Press <strong>Run</strong> to see your language come alive</p>
+              <p>Press <strong>Run</strong> to execute inside an isolated Web Worker</p>
             </div>
           </div>
         </div>
@@ -806,40 +679,31 @@
         <div id="canvas-section" class="result-section">
           <div class="section-label-row">
             <span class="section-label">Canvas</span>
-            <span class="header-meta">320 × 240</span>
+            <div class="canvas-controls">
+              <span class="header-meta" id="canvas-status-meta">320 × 240</span>
+              <button type="button" id="canvas-stop-btn" class="secondary-btn canvas-ctrl-btn" hidden>Stop</button>
+              <button type="button" id="canvas-restart-btn" class="secondary-btn canvas-ctrl-btn" hidden>Restart</button>
+            </div>
           </div>
           <div class="canvas-frame">
-            <canvas id="studio-canvas" width="320" height="240" aria-label="2D drawing output canvas"></canvas>
+            <canvas id="studio-canvas" width="320" height="240" tabindex="0" aria-label="2D drawing output canvas"></canvas>
           </div>
         </div>
 
-        <div id="story-section" class="result-section">
-          <div class="section-label">Interactive Story</div>
-          <div id="story-runtime-mount" class="runtime-mount"></div>
-        </div>
-
-        <div id="data-section" class="result-section">
-          <div class="section-label">Data &amp; Chart</div>
-          <div id="data-runtime-mount" class="runtime-mount"></div>
-        </div>
-
-        <div id="audio-section" class="result-section">
-          <div class="section-label">Audio Player</div>
-          <div id="audio-runtime-mount" class="runtime-mount"></div>
-        </div>
-
-        <div id="rules-section" class="result-section">
-          <div class="section-label">Event Simulator</div>
-          <div id="rules-runtime-mount" class="runtime-mount"></div>
+        <div id="views-section" class="result-section">
+          <div class="section-label">Views</div>
+          <div id="views-mount" class="runtime-mount views-mount">
+            <div class="empty-state"><p>No declarative views emitted yet.</p></div>
+          </div>
         </div>
       </div>
     </section>
   </main>
 
-  <!-- Phase 9: Pro IDE Workbench Shell (mounted by src/ui/pro-ide.js) -->
+  <!-- Pro IDE Workbench Shell (mounted by src/ui/pro-ide.js) -->
   <section id="pro-ide-shell" class="pro-ide-shell" hidden aria-label="Pro IDE Workspace"></section>
 
-  <!-- Phase 6: Non-blocking Toast Notifications -->
+  <!-- Non-blocking Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>
 
   <script type="module" src="src/app.js"></script>

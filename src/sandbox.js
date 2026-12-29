@@ -1,11 +1,14 @@
 /**
- * langbuildX — Sandboxed Execution Runner (v2)
- * Runs compiled JS in a scoped strict-mode Function exposing only:
- *   __print, __step, __canvas, __story, __data, __audio, __rules, Math
- * Explicitly shadows browser globals (window, document, globalThis, self,
- * fetch, XMLHttpRequest, localStorage, sessionStorage, indexedDB, navigator,
- * location, Function). Note: `eval` is intentionally NOT in the strict-mode
- * parameter list because strict mode forbids naming a parameter `eval`.
+ * langbuildX — Dynamic Bundle Sandbox Runner & Live Session Host (v2)
+ * Executes untrusted language bundles (lang/compiler.js + lang/runtime.js)
+ * inside an isolated Web Worker with hard timeout and 4 generic host primitives:
+ *   1. host.print(...args) / host.log(level, msg)
+ *   2. host.canvas (clear, rect, circle, line, poly, text, setStyle) + host.onTick(fn)
+ *   3. host.audio (tone, noise, sequence)
+ *   4. host.view(descriptor) + host.onAction(fn)
+ *
+ * Automatically falls back to synchronous shadowed strict-mode execution when
+ * `typeof Worker === "undefined"` (e.g., Node.js CLI / test runners).
  */
 
 export const MAX_STEPS = 10000;
@@ -18,16 +21,6 @@ class StepLimitError extends Error {
     this.line = line;
     this.kind = "step_limit";
   }
-}
-
-export function createEmptyArtifacts() {
-  return {
-    canvas: [],
-    story: { startScene: null, scenes: [], initialFlags: {} },
-    data: { tables: [], views: [] },
-    audio: { tempo: 120, loop: false, events: [] },
-    rules: { states: {}, triggers: [], log: [] },
-  };
 }
 
 function formatValue(val) {
@@ -85,705 +78,334 @@ function cloneEnvSnapshot(env) {
   return snap;
 }
 
-function coerceCell(value) {
-  if (typeof value === "number" || typeof value === "boolean") return value;
-  if (value === null || value === undefined) return "";
-  const s = String(value).trim();
-  if (s === "") return "";
-  if (s.toLowerCase() === "true") return true;
-  if (s.toLowerCase() === "false") return false;
-  const n = Number(s);
-  if (Number.isFinite(n) && /^-?\d+(\.\d+)?$/.test(s)) return n;
-  return s;
-}
+function extractBindingNames(pattern) {
+  const names = [];
+  const trimmed = String(pattern || "").trim();
+  if (!trimmed) return names;
 
-function normalizeBeats(beats, fallback = 1) {
-  const n = Number(beats);
-  if (!Number.isFinite(n) || n <= 0) return fallback;
-  return Math.min(32, Math.round(n * 1000) / 1000);
-}
-
-function parseFilterCondition(fieldOrCondition, op, value) {
-  if (op !== undefined && value !== undefined) {
-    return {
-      field: String(fieldOrCondition ?? "").trim(),
-      op: String(op).trim().toLowerCase(),
-      value,
-    };
+  if (/^[A-Za-z_$][\w$]*$/.test(trimmed)) {
+    names.push(trimmed);
+    return names;
   }
-  const raw = String(fieldOrCondition ?? "").trim();
-  const m = raw.match(/^([a-zA-Z0-9_.\-\u0080-\uFFFF]+)\s*(===|!==|==|!=|>=|<=|>|<|=|contains)\s*(.+)$/i);
-  if (!m) return null;
-  let rhs = m[3].trim();
-  if ((rhs.startsWith('"') && rhs.endsWith('"')) || (rhs.startsWith("'") && rhs.endsWith("'"))) {
-    rhs = rhs.slice(1, -1);
-  } else {
-    rhs = coerceCell(rhs);
-  }
-  return {
-    field: m[1].trim(),
-    op: m[2].trim().toLowerCase(),
-    value: rhs,
-  };
-}
 
-function matchesFilter(row, cond) {
-  const leftRaw = row && Object.prototype.hasOwnProperty.call(row, cond.field) ? row[cond.field] : undefined;
-  const rightRaw = cond.value;
+  const cleaned = trimmed
+    .replace(/=\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,}\]]+)/g, "")
+    .replace(/\.\.\./g, "");
 
-  const leftNum = Number(leftRaw);
-  const rightNum = Number(rightRaw);
-  const bothNumeric =
-    leftRaw !== "" &&
-    rightRaw !== "" &&
-    leftRaw !== null &&
-    rightRaw !== null &&
-    Number.isFinite(leftNum) &&
-    Number.isFinite(rightNum);
-
-  const leftStr = String(leftRaw ?? "").toLowerCase();
-  const rightStr = String(rightRaw ?? "").toLowerCase();
-
-  switch (cond.op) {
-    case ">":
-      return bothNumeric ? leftNum > rightNum : leftStr > rightStr;
-    case ">=":
-      return bothNumeric ? leftNum >= rightNum : leftStr >= rightStr;
-    case "<":
-      return bothNumeric ? leftNum < rightNum : leftStr < rightStr;
-    case "<=":
-      return bothNumeric ? leftNum <= rightNum : leftStr <= rightStr;
-    case "=":
-    case "==":
-    case "===":
-      return bothNumeric ? leftNum === rightNum : leftStr === rightStr;
-    case "!=":
-    case "!==":
-      return bothNumeric ? leftNum !== rightNum : leftStr !== rightStr;
-    case "contains":
-      return leftStr.includes(rightStr);
-    default:
-      return true;
-  }
-}
-
-function parseCsvLine(line) {
-  const result = [];
-  let cur = "";
-  let inQuote = null;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (inQuote) {
-      if (ch === "\\" && i + 1 < line.length) {
-        cur += line[++i];
-      } else if (ch === inQuote) {
-        inQuote = null;
-      } else {
-        cur += ch;
-      }
-    } else if (ch === '"' || ch === "'") {
-      inQuote = ch;
-    } else if (ch === ",") {
-      result.push(cur.trim());
-      cur = "";
-    } else {
-      cur += ch;
+  if (trimmed.startsWith("{")) {
+    const inner = cleaned.replace(/^\{|\}$/g, "");
+    for (const part of inner.split(",")) {
+      const p = part.trim();
+      if (!p) continue;
+      const colonIdx = p.indexOf(":");
+      const target = colonIdx >= 0 ? p.slice(colonIdx + 1).trim() : p;
+      if (/^[A-Za-z_$][\w$]*$/.test(target)) names.push(target);
+    }
+  } else if (trimmed.startsWith("[")) {
+    const inner = cleaned.replace(/^\[|\]$/g, "");
+    for (const part of inner.split(",")) {
+      const p = part.trim();
+      if (/^[A-Za-z_$][\w$]*$/.test(p)) names.push(p);
     }
   }
-  result.push(cur.trim());
-  return result;
-}
 
-function createRuntimeContext(maxSteps, options = {}) {
-  const limit = Number.isFinite(maxSteps) ? maxSteps : MAX_STEPS;
-  const debug = Boolean(options && options.debug);
-  const initialEnv = options && options.initialEnv && typeof options.initialEnv === "object"
-    ? options.initialEnv
-    : null;
-  const output = [];
-  const commands = [];
-  const trace = [];
-  const __env = Object.create(null);
-  if (initialEnv) {
-    Object.assign(__env, initialEnv);
-  }
-  const story = { startScene: null, scenes: [], initialFlags: {} };
-  const data = { tables: [], views: [] };
-  const audio = { tempo: 120, loop: false, events: [] };
-  const rules = { states: {}, triggers: [], log: [] };
-
-  const artifacts = {
-    canvas: commands,
-    story,
-    data,
-    audio,
-    rules,
-  };
-
-  let steps = 0;
-  let currentScene = null;
-
-  const __print = (...args) => {
-    output.push(args.map(formatValue).join(" "));
-  };
-
-  const __step = (line) => {
-    steps += 1;
-    if (steps > limit) {
-      throw new StepLimitError(line || 1, limit);
-    }
-  };
-
-  const __trace = (line) => {
-    if (!debug || trace.length >= MAX_TRACE) return;
-    trace.push({
-      step: steps,
-      line: Number(line) || 1,
-      envSnapshot: cloneEnvSnapshot(__env),
-      outputLen: output.length,
-      canvasLen: commands.length,
-    });
-  };
-
-  const __canvas = {
-    clear() {
-      commands.push({ type: "clear" });
-    },
-    circle(x, y, r, color = "#6ea8fe") {
-      commands.push({ type: "circle", x: Number(x), y: Number(y), r: Number(r), color: String(color) });
-    },
-    rect(x, y, w, h, color = "#4ade80") {
-      commands.push({
-        type: "rect",
-        x: Number(x),
-        y: Number(y),
-        w: Number(w),
-        h: Number(h),
-        color: String(color),
-      });
-    },
-    line(x1, y1, x2, y2, color = "#fbbf24") {
-      commands.push({
-        type: "line",
-        x1: Number(x1),
-        y1: Number(y1),
-        x2: Number(x2),
-        y2: Number(y2),
-        color: String(color),
-      });
-    },
-    text(x, y, text, color = "#e5e7eb", size = 14) {
-      const sz = Number(size);
-      commands.push({
-        type: "text",
-        x: Number(x),
-        y: Number(y),
-        text: formatValue(text),
-        color: String(color || "#e5e7eb"),
-        size: Number.isFinite(sz) && sz > 0 ? sz : 14,
-      });
-    },
-  };
-
-  const ensureScene = (id, title) => {
-    const cleanId = String(id ?? "start").trim() || "start";
-    let scene = story.scenes.find((s) => s.id === cleanId);
-    if (!scene) {
-      scene = {
-        id: cleanId,
-        title: title !== undefined && title !== null && String(title).trim() ? String(title).trim() : cleanId,
-        lines: [],
-        choices: [],
-      };
-      story.scenes.push(scene);
-    } else if (title !== undefined && title !== null && String(title).trim()) {
-      scene.title = String(title).trim();
-    }
-    if (story.startScene === null) {
-      story.startScene = scene.id;
-    }
-    return scene;
-  };
-
-  const __story = {
-    scene(id, title) {
-      currentScene = ensureScene(id, title);
-      return currentScene.id;
-    },
-    say(text) {
-      if (!currentScene) {
-        currentScene = ensureScene("start", "Start");
-      }
-      currentScene.lines.push(formatValue(text));
-    },
-    choice(label, target, ifFlag, setFlag) {
-      if (!currentScene) {
-        currentScene = ensureScene("start", "Start");
-      }
-      const entry = {
-        label: formatValue(label),
-        target: String(target ?? "").trim(),
-      };
-      if (ifFlag !== undefined && ifFlag !== null && String(ifFlag).trim()) {
-        entry.ifFlag = String(ifFlag).trim();
-      }
-      if (setFlag !== undefined && setFlag !== null && String(setFlag).trim()) {
-        entry.setFlag = String(setFlag).trim();
-      }
-      currentScene.choices.push(entry);
-    },
-    ifChoice(flag, label, target, setFlag) {
-      this.choice(label, target, flag, setFlag);
-    },
-    flag(name, value = true) {
-      const key = String(name ?? "").trim();
-      if (!key) return;
-      story.initialFlags[key] = Boolean(value);
-    },
-    goto(target) {
-      const t = String(target ?? "").trim();
-      if (!t) return;
-      if (!currentScene) {
-        story.startScene = t;
-      } else {
-        currentScene.choices.push({ label: "Continue →", target: t });
-      }
-    },
-  };
-
-  const findTable = (name) => {
-    if (name && String(name).trim()) {
-      const key = String(name).trim();
-      const found = data.tables.find((t) => t.name === key);
-      if (found) return found;
-    }
-    return data.tables.length > 0 ? data.tables[data.tables.length - 1] : null;
-  };
-
-  const ensureTable = (name, columns = []) => {
-    const key = String(name ?? "data").trim() || "data";
-    let table = data.tables.find((t) => t.name === key);
-    if (!table) {
-      table = { name: key, columns: Array.isArray(columns) ? columns.map(String) : [], rows: [] };
-      data.tables.push(table);
-    } else if (table.columns.length === 0 && Array.isArray(columns) && columns.length > 0) {
-      table.columns = columns.map(String);
-    }
-    return table;
-  };
-
-  const __data = {
-    load(name, sourceOrRows, columns) {
-      const key = String(name ?? "data").trim() || "data";
-      let cols = Array.isArray(columns)
-        ? columns.map((c) => String(c).trim()).filter(Boolean)
-        : typeof columns === "string" && columns.trim()
-          ? parseCsvLine(columns).filter(Boolean)
-          : [];
-      let rows = [];
-
-      if (typeof sourceOrRows === "string" && sourceOrRows.trim()) {
-        const lines = sourceOrRows
-          .replace(/\r\n/g, "\n")
-          .split(/\n|;/)
-          .map((l) => l.trim())
-          .filter(Boolean);
-        if (lines.length > 0) {
-          if (cols.length === 0) {
-            cols = parseCsvLine(lines[0]);
-            for (let i = 1; i < lines.length; i++) {
-              const parts = parseCsvLine(lines[i]);
-              const row = {};
-              cols.forEach((c, idx) => {
-                row[c] = coerceCell(parts[idx]);
-              });
-              rows.push(row);
-            }
-          } else {
-            for (const line of lines) {
-              const parts = parseCsvLine(line);
-              const row = {};
-              cols.forEach((c, idx) => {
-                row[c] = coerceCell(parts[idx]);
-              });
-              rows.push(row);
-            }
-          }
-        }
-      } else if (Array.isArray(sourceOrRows)) {
-        if (sourceOrRows.length > 0 && typeof sourceOrRows[0] === "object" && !Array.isArray(sourceOrRows[0])) {
-          const colSet = new Set(cols);
-          for (const item of sourceOrRows) {
-            if (item && typeof item === "object") {
-              Object.keys(item).forEach((k) => colSet.add(k));
-            }
-          }
-          cols = [...colSet];
-          rows = sourceOrRows.map((item) => {
-            const row = {};
-            for (const c of cols) {
-              row[c] = coerceCell(item ? item[c] : undefined);
-            }
-            return row;
-          });
-        } else if (sourceOrRows.length > 0 && Array.isArray(sourceOrRows[0])) {
-          if (cols.length === 0) {
-            cols = sourceOrRows[0].map((v) => String(v).trim());
-            for (let i = 1; i < sourceOrRows.length; i++) {
-              const row = {};
-              cols.forEach((c, idx) => {
-                row[c] = coerceCell(sourceOrRows[i][idx]);
-              });
-              rows.push(row);
-            }
-          } else {
-            for (const arr of sourceOrRows) {
-              const row = {};
-              cols.forEach((c, idx) => {
-                row[c] = coerceCell(arr[idx]);
-              });
-              rows.push(row);
-            }
-          }
-        }
-      }
-
-      const existingIdx = data.tables.findIndex((t) => t.name === key);
-      const table = { name: key, columns: cols, rows };
-      if (existingIdx >= 0) {
-        data.tables[existingIdx] = table;
-      } else {
-        data.tables.push(table);
-      }
-      return table.name;
-    },
-    addRow(tableName, rowData) {
-      const table = ensureTable(tableName);
-      let row = {};
-      if (rowData && typeof rowData === "object" && !Array.isArray(rowData)) {
-        for (const [k, v] of Object.entries(rowData)) {
-          if (!table.columns.includes(k)) table.columns.push(k);
-          row[k] = coerceCell(v);
-        }
-      } else if (Array.isArray(rowData)) {
-        if (table.columns.length === 0) {
-          table.columns = rowData.map((_, i) => `col${i + 1}`);
-        }
-        table.columns.forEach((c, i) => {
-          row[c] = coerceCell(rowData[i]);
-        });
-      } else if (typeof rowData === "string") {
-        const parts = parseCsvLine(rowData);
-        if (table.columns.length === 0) {
-          table.columns = parts.map((_, i) => `col${i + 1}`);
-        }
-        table.columns.forEach((c, i) => {
-          row[c] = coerceCell(parts[i]);
-        });
-      }
-      table.rows.push(row);
-      return table.name;
-    },
-    filter(tableName, fieldOrCondition, op, value) {
-      const table = findTable(tableName);
-      if (!table) return tableName;
-      const cond = parseFilterCondition(fieldOrCondition, op, value);
-      if (!cond) return table.name;
-      table.rows = table.rows.filter((r) => matchesFilter(r, cond));
-      return table.name;
-    },
-    sort(tableName, field, direction = "asc") {
-      const table = findTable(tableName);
-      if (!table) return tableName;
-      const key = String(field ?? "").trim();
-      const desc = /^(desc|descending|down|high|reverse)$/i.test(String(direction ?? "asc").trim());
-      table.rows = [...table.rows].sort((a, b) => {
-        const av = a ? a[key] : undefined;
-        const bv = b ? b[key] : undefined;
-        const an = Number(av);
-        const bn = Number(bv);
-        let cmp = 0;
-        if (av !== "" && bv !== "" && av !== null && bv !== null && Number.isFinite(an) && Number.isFinite(bn)) {
-          cmp = an - bn;
-        } else {
-          cmp = String(av ?? "").localeCompare(String(bv ?? ""));
-        }
-        return desc ? -cmp : cmp;
-      });
-      return table.name;
-    },
-    aggregate(tableName, op, field, title) {
-      const table = findTable(tableName);
-      if (!table) return 0;
-      const rawOp = String(op ?? "count").trim().toLowerCase();
-      const normOp = rawOp === "mean" || rawOp === "average" ? "avg" : rawOp === "total" ? "sum" : rawOp;
-      const key = String(field ?? "").trim();
-      let result = 0;
-      if (normOp === "count") {
-        result = table.rows.length;
-      } else {
-        const nums = table.rows
-          .map((r) => (r ? Number(r[key]) : NaN))
-          .filter((n) => Number.isFinite(n));
-        if (nums.length === 0) {
-          result = 0;
-        } else if (normOp === "sum") {
-          result = nums.reduce((a, b) => a + b, 0);
-        } else if (normOp === "avg") {
-          result = nums.reduce((a, b) => a + b, 0) / nums.length;
-        } else if (normOp === "min") {
-          result = Math.min(...nums);
-        } else if (normOp === "max") {
-          result = Math.max(...nums);
-        }
-        result = Math.round(result * 10000) / 10000;
-      }
-      data.views.push({
-        type: "aggregate",
-        title: title ? String(title) : `${normOp}(${key || "*"})`,
-        tableName: table.name,
-        ...(key ? { yKey: key } : {}),
-        aggOp: normOp,
-        value: result,
-      });
-      return result;
-    },
-    table(tableName, title) {
-      const table = findTable(tableName);
-      if (!table) return null;
-      data.views.push({
-        type: "table",
-        title: title ? String(title) : table.name,
-        tableName: table.name,
-      });
-      return table.name;
-    },
-    barChart(tableName, xKey, yKey, title) {
-      const table = findTable(tableName);
-      if (!table) return null;
-      let resolvedX = xKey ? String(xKey).trim() : table.columns[0] || "";
-      let resolvedY = yKey ? String(yKey).trim() : "";
-      if (!resolvedY) {
-        const numCol = table.columns.find(
-          (c) => c !== resolvedX && table.rows.some((r) => r && Number.isFinite(Number(r[c])) && r[c] !== "")
-        );
-        resolvedY = numCol || table.columns[1] || table.columns[0] || "";
-      }
-      data.views.push({
-        type: "bar_chart",
-        title: title ? String(title) : `${table.name}: ${resolvedY} by ${resolvedX}`,
-        tableName: table.name,
-        xKey: resolvedX,
-        yKey: resolvedY,
-      });
-      return table.name;
-    },
-  };
-
-  const __audio = {
-    tempo(bpm) {
-      const n = Number(bpm);
-      if (Number.isFinite(n)) {
-        audio.tempo = Math.max(30, Math.min(300, Math.round(n)));
-      }
-    },
-    loop(flag = true) {
-      audio.loop = Boolean(flag);
-    },
-    note(pitch, beats = 1) {
-      audio.events.push({
-        type: "note",
-        pitch: String(pitch ?? "C4").trim(),
-        beats: normalizeBeats(beats, 1),
-      });
-    },
-    chord(pitches, beats = 1) {
-      const list = Array.isArray(pitches)
-        ? pitches.map((p) => String(p).trim()).filter(Boolean)
-        : String(pitches ?? "C4 E4 G4")
-            .split(/[\s,]+/)
-            .map((p) => p.trim())
-            .filter(Boolean);
-      audio.events.push({
-        type: "chord",
-        pitches: list,
-        beats: normalizeBeats(beats, 1),
-      });
-    },
-    drum(drum, beats = 0.5) {
-      audio.events.push({
-        type: "drum",
-        drum: String(drum ?? "kick").trim().toLowerCase(),
-        beats: normalizeBeats(beats, 0.5),
-      });
-    },
-    rest(beats = 1) {
-      audio.events.push({
-        type: "rest",
-        beats: normalizeBeats(beats, 1),
-      });
-    },
-  };
-
-  const __rules = {
-    state(name, value) {
-      const key = String(name ?? "").trim();
-      if (!key) return;
-      rules.states[key] = cloneJsonSafe(value);
-    },
-    transition(name, value, message) {
-      const key = String(name ?? "").trim();
-      if (!key) return;
-      const prev = Object.prototype.hasOwnProperty.call(rules.states, key) ? rules.states[key] : undefined;
-      rules.states[key] = cloneJsonSafe(value);
-      rules.log.push(
-        message ? formatValue(message) : `${key}: ${formatValue(prev)} → ${formatValue(value)}`
-      );
-    },
-    on(eventName, actionLabel, setState, message) {
-      const evt = String(eventName ?? "").trim();
-      if (!evt) return;
-      const entry = {
-        event: evt,
-        actionLabel: formatValue(actionLabel || message || "triggered"),
-      };
-      if (setState && typeof setState === "object" && !Array.isArray(setState)) {
-        entry.setState = cloneJsonSafe(setState);
-      }
-      if (message !== undefined && message !== null && String(message).trim()) {
-        entry.message = formatValue(message);
-      }
-      rules.triggers.push(entry);
-    },
-    emit(eventName) {
-      const evt = String(eventName ?? "").trim();
-      if (!evt) return 0;
-      const lower = evt.toLowerCase();
-      let matched = 0;
-      for (const trig of rules.triggers) {
-        if (String(trig.event).toLowerCase() === lower) {
-          matched += 1;
-          if (trig.setState && typeof trig.setState === "object") {
-            for (const [k, v] of Object.entries(trig.setState)) {
-              rules.states[k] = cloneJsonSafe(v);
-            }
-          }
-          rules.log.push(trig.message ? `[${evt}] ${trig.message}` : `[${evt}] ${trig.actionLabel}`);
-        }
-      }
-      if (matched === 0) {
-        rules.log.push(`[${evt}] (no matching trigger)`);
-      }
-      return matched;
-    },
-  };
-
-  return {
-    output,
-    commands,
-    artifacts,
-    trace,
-    getSteps: () => steps,
-    getFinalEnv: () => cloneEnvSnapshot(__env),
-    __print,
-    __step,
-    __trace,
-    __env,
-    __canvas,
-    __story,
-    __data,
-    __audio,
-    __rules,
-  };
+  return names;
 }
 
 /**
- * Execute compiled JavaScript code inside the sandbox.
- * Returns:
- *   {
- *     ok: boolean,
- *     output: string[],
- *     commands: Array<object>,
- *     artifacts: object,
- *     steps: number,
- *     durationMs: number,
- *     trace: Array<{ step: number, line: number, envSnapshot: object, outputLen: number, canvasLen: number }>,
- *     finalEnv: object,
- *     error: null | { line: number, message: string, kind: "step_limit" | "runtime" }
- *   }
+ * Line-anchored ES module export stripper.
+ * Scans character-by-character so comments (//, /* *\/) and string/template
+ * literals ('...', "...", `...`) are NEVER corrupted.
+ *
+ * Returns `{ code, exported }`.
  */
-export function runInSandbox(compiledCode, options = {}) {
-  const maxSteps = Number.isFinite(options.maxSteps) ? options.maxSteps : MAX_STEPS;
-  const debug = Boolean(options && options.debug);
-  const initialEnv = options && options.initialEnv && typeof options.initialEnv === "object"
-    ? options.initialEnv
-    : null;
-  const ctx = createRuntimeContext(maxSteps, { debug, initialEnv });
+export function stripModuleExports(source) {
+  const src = String(source ?? "");
+  const len = src.length;
+  const out = [];
+  const bindings = [];
+  let i = 0;
+  let atLineStart = true;
+  const templateBraceStack = [];
 
-  const start = typeof performance !== "undefined" ? performance.now() : Date.now();
-  let error = null;
+  const recordBinding = (local, exported) => {
+    if (local && exported) {
+      bindings.push({ local, exported });
+    }
+  };
+
+  while (i < len) {
+    const ch = src[i];
+    const next = i + 1 < len ? src[i + 1] : "";
+
+    // Single-line comment: // ...
+    if (ch === "/" && next === "/") {
+      const start = i;
+      i += 2;
+      while (i < len && src[i] !== "\n") i++;
+      out.push(src.slice(start, i));
+      if (i < len && src[i] === "\n") {
+        out.push("\n");
+        i++;
+        atLineStart = true;
+      }
+      continue;
+    }
+
+    // Block comment: /* ... */
+    if (ch === "/" && next === "*") {
+      const start = i;
+      i += 2;
+      while (i < len && !(src[i] === "*" && src[i + 1] === "/")) {
+        if (src[i] === "\n") atLineStart = true;
+        i++;
+      }
+      if (i < len) i += 2;
+      out.push(src.slice(start, i));
+      continue;
+    }
+
+    // Single- or double-quoted string literal
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      const start = i;
+      i++;
+      while (i < len) {
+        if (src[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      out.push(src.slice(start, i));
+      atLineStart = false;
+      continue;
+    }
+
+    // Template literal: `...`
+    if (ch === "`") {
+      const start = i;
+      i++;
+      while (i < len) {
+        if (src[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === "$" && src[i + 1] === "{") {
+          i += 2;
+          templateBraceStack.push(0);
+          break;
+        }
+        if (src[i] === "`") {
+          i++;
+          break;
+        }
+        i++;
+      }
+      out.push(src.slice(start, i));
+      atLineStart = false;
+      continue;
+    }
+
+    // Braces inside template literal `${ ... }`
+    if (templateBraceStack.length > 0) {
+      if (ch === "{") {
+        templateBraceStack[templateBraceStack.length - 1]++;
+      } else if (ch === "}") {
+        const depth = templateBraceStack[templateBraceStack.length - 1];
+        if (depth === 0) {
+          templateBraceStack.pop();
+          const start = i;
+          i++;
+          while (i < len) {
+            if (src[i] === "\\") {
+              i += 2;
+              continue;
+            }
+            if (src[i] === "$" && src[i + 1] === "{") {
+              i += 2;
+              templateBraceStack.push(0);
+              break;
+            }
+            if (src[i] === "`") {
+              i++;
+              break;
+            }
+            i++;
+          }
+          out.push(src.slice(start, i));
+          atLineStart = false;
+          continue;
+        } else {
+          templateBraceStack[templateBraceStack.length - 1]--;
+        }
+      }
+    }
+
+    if (ch === "\n") {
+      out.push(ch);
+      i++;
+      atLineStart = true;
+      continue;
+    }
+    if (ch === "\r") {
+      out.push(ch);
+      i++;
+      continue;
+    }
+    if (atLineStart && (ch === " " || ch === "\t")) {
+      out.push(ch);
+      i++;
+      continue;
+    }
+
+    // Line-anchored ES module export check
+    if (
+      atLineStart &&
+      src.startsWith("export", i) &&
+      (i + 6 >= len || !/[\w$]/.test(src[i + 6]))
+    ) {
+      const afterExport = src.slice(i + 6);
+
+      // export { a, b as c }; (including multi-line blocks)
+      const braceMatch = afterExport.match(/^[ \t]*\{([\s\S]*?)\}[ \t]*;?/);
+      if (braceMatch) {
+        const fullMatch = braceMatch[0];
+        const inner = braceMatch[1];
+        const cleanInner = inner
+          .replace(/\/\*[\s\S]*?\*\//g, "")
+          .replace(/\/\/[^\n]*/g, "");
+        for (const item of cleanInner.split(",")) {
+          const spec = item.trim();
+          if (!spec) continue;
+          const asMatch = spec.match(/^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/);
+          if (asMatch) {
+            recordBinding(asMatch[1], asMatch[2]);
+          } else if (/^[A-Za-z_$][\w$]*$/.test(spec)) {
+            recordBinding(spec, spec);
+          }
+        }
+        const newlineCount = (fullMatch.match(/\n/g) || []).length;
+        out.push(newlineCount > 0 ? "\n".repeat(newlineCount) : "");
+        i += 6 + fullMatch.length;
+        atLineStart = false;
+        continue;
+      }
+
+      // export default function foo(...) / export default async function foo(...) / export default class Foo
+      const defNamedMatch = afterExport.match(
+        /^[ \t]+default[ \t]+((?:async[ \t]+)?function\*?[ \t]+([A-Za-z_$][\w$]*)|class[ \t]+([A-Za-z_$][\w$]*))/
+      );
+      if (defNamedMatch) {
+        const name = defNamedMatch[2] || defNamedMatch[3];
+        recordBinding(name, "default");
+        const prefixMatch = afterExport.match(/^[ \t]+default[ \t]+/);
+        i += 6 + prefixMatch[0].length;
+        atLineStart = false;
+        continue;
+      }
+
+      // export default <expr>
+      const defExprMatch = afterExport.match(/^[ \t]+default[ \t]+/);
+      if (defExprMatch) {
+        out.push("const __default_export__ = ");
+        recordBinding("__default_export__", "default");
+        i += 6 + defExprMatch[0].length;
+        atLineStart = false;
+        continue;
+      }
+
+      // export async function foo / export function* foo / export function foo / export class Foo
+      const declMatch = afterExport.match(
+        /^[ \t]+((?:async[ \t]+)?function\*?|class)[ \t]+([A-Za-z_$][\w$]*)/
+      );
+      if (declMatch) {
+        recordBinding(declMatch[2], declMatch[2]);
+        const prefixLen = afterExport.match(/^[ \t]+/)[0].length;
+        i += 6 + prefixLen;
+        atLineStart = false;
+        continue;
+      }
+
+      // export const|let|var name = ...
+      const varMatch = afterExport.match(/^[ \t]+(const|let|var)[ \t]+([^=;\n]+?)(?=[ \t]*[=;])/);
+      if (varMatch) {
+        const names = extractBindingNames(varMatch[2]);
+        for (const n of names) recordBinding(n, n);
+        const prefixLen = afterExport.match(/^[ \t]+/)[0].length;
+        i += 6 + prefixLen;
+        atLineStart = false;
+        continue;
+      }
+    }
+
+    out.push(ch);
+    i++;
+    atLineStart = false;
+  }
+
+  let code = out.join("");
+  const seen = new Set();
+  const exported = [];
+  const assignments = [];
+
+  for (const { local, exported: expName } of bindings) {
+    const key = `${expName}:${local}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    exported.push(expName);
+    assignments.push(
+      `try { if (typeof ${local} !== "undefined") module.exports[${JSON.stringify(expName)}] = ${local}; } catch (_) {}`
+    );
+  }
+
+  if (assignments.length > 0) {
+    code += `\n;\n${assignments.join("\n")}\n`;
+  }
+
+  return { code, exported };
+}
+
+function evaluateModule(sourceCode, label = "module") {
+  const { code } = stripModuleExports(sourceCode);
+  const wrapped = `"use strict";
+const module = { exports: {} };
+const exports = module.exports;
+${code}
+return module.exports;`;
+
+  // NOTE: Do NOT include `eval` in a strict-mode Function parameter list.
+  // eslint-disable-next-line no-new-func
+  const factory = new Function(
+    "self",
+    "globalThis",
+    "window",
+    "document",
+    "__TAURI_INTERNALS__",
+    "fetch",
+    "XMLHttpRequest",
+    "importScripts",
+    "WebSocket",
+    "indexedDB",
+    "navigator",
+    "location",
+    "localStorage",
+    "sessionStorage",
+    "Function",
+    "postMessage",
+    wrapped
+  );
 
   try {
-    // Reuse sandbox-provided __env so initialEnv seeding, __trace snapshots,
-    // and finalEnv extraction all observe the live variable scope.
-    const preparedCode = String(compiledCode ?? "").replace(
-      /^\s*const __env = Object\.create\(null\);/,
-      "/* __env provided by sandbox */"
-    );
-
-    // Track current source line via __line inside generated code
-    const wrapped = `"use strict";
-let __line = 1;
-let __pipe = null;
-try {
-${preparedCode}
-} catch (__err) {
-  if (__err && __err.kind === "step_limit") throw __err;
-  const e = new Error(__err && __err.message ? __err.message : String(__err));
-  e.line = __line;
-  e.kind = "runtime";
-  throw e;
-}`;
-
-    // NOTE: Do NOT include `eval` in a strict-mode Function parameter list.
-    // eslint-disable-next-line no-new-func
-    const runner = new Function(
-      "__print",
-      "__step",
-      "__trace",
-      "__env",
-      "__canvas",
-      "__story",
-      "__data",
-      "__audio",
-      "__rules",
-      "Math",
-      "window",
-      "document",
-      "globalThis",
-      "self",
-      "fetch",
-      "XMLHttpRequest",
-      "localStorage",
-      "sessionStorage",
-      "indexedDB",
-      "navigator",
-      "location",
-      "Function",
-      wrapped
-    );
-
-    runner(
-      ctx.__print,
-      ctx.__step,
-      ctx.__trace,
-      ctx.__env,
-      ctx.__canvas,
-      ctx.__story,
-      ctx.__data,
-      ctx.__audio,
-      ctx.__rules,
-      Math,
+    return factory(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
       undefined,
       undefined,
       undefined,
@@ -798,6 +420,456 @@ ${preparedCode}
       undefined
     );
   } catch (err) {
+    const e = new Error(`[${label}] ${err && err.message ? err.message : String(err)}`);
+    e.line = err && Number.isFinite(err.line) ? err.line : 1;
+    e.kind = "runtime";
+    throw e;
+  }
+}
+
+function resolveCompileFn(compilerExports) {
+  if (!compilerExports) return null;
+  if (typeof compilerExports.compile === "function") return compilerExports.compile;
+  if (typeof compilerExports.default === "function") return compilerExports.default;
+  if (compilerExports.default && typeof compilerExports.default.compile === "function") {
+    return compilerExports.default.compile;
+  }
+  return null;
+}
+
+function resolveCreateRuntimeFn(runtimeExports) {
+  if (!runtimeExports) return null;
+  if (typeof runtimeExports.createRuntime === "function") return runtimeExports.createRuntime;
+  if (typeof runtimeExports.default === "function") return runtimeExports.default;
+  if (runtimeExports.default && typeof runtimeExports.default.createRuntime === "function") {
+    return runtimeExports.default.createRuntime;
+  }
+  return null;
+}
+
+function createHostContext(maxSteps = MAX_STEPS, options = {}) {
+  const limit = Number.isFinite(maxSteps) && maxSteps > 0 ? maxSteps : MAX_STEPS;
+  const debug = Boolean(options && options.debug);
+  const initialEnv = options && options.initialEnv && typeof options.initialEnv === "object"
+    ? options.initialEnv
+    : null;
+
+  let steps = 0;
+  let output = [];
+  let logs = [];
+  let canvasCommands = [];
+  let audioCommands = [];
+  let views = [];
+  const trace = [];
+  const __env = Object.create(null);
+  if (initialEnv) {
+    Object.assign(__env, initialEnv);
+  }
+
+  let tickCallback = null;
+  let actionCallback = null;
+  let stopped = false;
+
+  const resetFrameBuffers = () => {
+    output = [];
+    logs = [];
+    canvasCommands = [];
+    audioCommands = [];
+    views = [];
+    steps = 0;
+  };
+
+  const stepGuard = (line) => {
+    steps += 1;
+    if (steps > limit) {
+      throw new StepLimitError(line || 1, limit);
+    }
+  };
+
+  const recordTrace = (line, envOverride) => {
+    if (!debug || trace.length >= MAX_TRACE) return;
+    trace.push({
+      step: steps,
+      line: Number(line) || 1,
+      envSnapshot: cloneEnvSnapshot(envOverride || __env),
+      outputLen: output.length,
+      canvasLen: canvasCommands.length,
+    });
+  };
+
+  const host = {
+    print(...args) {
+      output.push(args.map(formatValue).join(" "));
+    },
+    log(level, msg) {
+      logs.push({
+        level: String(level || "info"),
+        msg: formatValue(msg),
+      });
+    },
+    canvas: {
+      clear() {
+        canvasCommands.push({ type: "clear" });
+      },
+      rect(x, y, w, h, color) {
+        const cmd = { type: "rect", x: Number(x), y: Number(y), w: Number(w), h: Number(h) };
+        if (color !== undefined) cmd.color = String(color);
+        canvasCommands.push(cmd);
+      },
+      circle(x, y, r, color) {
+        const cmd = { type: "circle", x: Number(x), y: Number(y), r: Number(r) };
+        if (color !== undefined) cmd.color = String(color);
+        canvasCommands.push(cmd);
+      },
+      line(x1, y1, x2, y2, color) {
+        const cmd = {
+          type: "line",
+          x1: Number(x1),
+          y1: Number(y1),
+          x2: Number(x2),
+          y2: Number(y2),
+        };
+        if (color !== undefined) cmd.color = String(color);
+        canvasCommands.push(cmd);
+      },
+      poly(points, color) {
+        const pts = Array.isArray(points)
+          ? points.map((p) =>
+              Array.isArray(p)
+                ? [Number(p[0]), Number(p[1])]
+                : { x: Number(p?.x), y: Number(p?.y) }
+            )
+          : [];
+        const cmd = { type: "poly", points: pts };
+        if (color !== undefined) cmd.color = String(color);
+        canvasCommands.push(cmd);
+      },
+      text(x, y, str, color, size) {
+        const cmd = { type: "text", x: Number(x), y: Number(y), text: formatValue(str) };
+        if (color !== undefined) cmd.color = String(color);
+        if (size !== undefined && Number.isFinite(Number(size))) cmd.size = Number(size);
+        canvasCommands.push(cmd);
+      },
+      setStyle(opts) {
+        canvasCommands.push({ type: "style", opts: cloneJsonSafe(opts) || {} });
+      },
+    },
+    onTick(fn) {
+      if (typeof fn === "function") {
+        tickCallback = fn;
+      }
+    },
+    audio: {
+      tone(freq = 440, durationMs = 200, wave = "sine", gain = 0.25) {
+        audioCommands.push({
+          type: "tone",
+          freq: Number.isFinite(Number(freq)) ? Number(freq) : 440,
+          durationMs: Number.isFinite(Number(durationMs)) ? Number(durationMs) : 200,
+          wave: String(wave || "sine"),
+          gain: Number.isFinite(Number(gain)) ? Number(gain) : 0.25,
+        });
+      },
+      noise(durationMs = 100, gain = 0.2) {
+        audioCommands.push({
+          type: "noise",
+          durationMs: Number.isFinite(Number(durationMs)) ? Number(durationMs) : 100,
+          gain: Number.isFinite(Number(gain)) ? Number(gain) : 0.2,
+        });
+      },
+      sequence(events) {
+        audioCommands.push({
+          type: "sequence",
+          events: Array.isArray(events) ? cloneJsonSafe(events) : [],
+        });
+      },
+    },
+    view(descriptor) {
+      if (descriptor && typeof descriptor === "object") {
+        views.push(cloneJsonSafe(descriptor));
+      }
+    },
+    onAction(fn) {
+      if (typeof fn === "function") {
+        actionCallback = fn;
+      }
+    },
+    step: stepGuard,
+    trace: recordTrace,
+  };
+
+  return {
+    host,
+    __env,
+    __step: stepGuard,
+    __trace: recordTrace,
+    getOutput: () => output,
+    getLogs: () => logs,
+    getCanvasCommands: () => canvasCommands,
+    getAudioCommands: () => audioCommands,
+    getViews: () => views,
+    getTrace: () => trace,
+    getSteps: () => steps,
+    getFinalEnv: () => cloneEnvSnapshot(__env),
+    hasTick: () => typeof tickCallback === "function" && !stopped,
+    hasAction: () => typeof actionCallback === "function" && !stopped,
+    runTick(dt, input) {
+      resetFrameBuffers();
+      if (stopped || typeof tickCallback !== "function") {
+        return {
+          ok: true,
+          canvasCommands,
+          audioCommands,
+          views,
+          output,
+          logs,
+          steps,
+          error: null,
+        };
+      }
+      let error = null;
+      try {
+        tickCallback(dt, input);
+      } catch (err) {
+        error = {
+          line: err && Number.isFinite(err.line) ? err.line : 1,
+          message: err && err.message ? err.message : String(err),
+          kind: err && err.kind === "step_limit" ? "step_limit" : "runtime",
+        };
+      }
+      return {
+        ok: error === null,
+        canvasCommands,
+        audioCommands,
+        views,
+        output,
+        logs,
+        steps,
+        error,
+      };
+    },
+    runAction(actionId) {
+      resetFrameBuffers();
+      if (stopped || typeof actionCallback !== "function") {
+        return {
+          ok: true,
+          canvasCommands,
+          audioCommands,
+          views,
+          output,
+          logs,
+          steps,
+          error: null,
+        };
+      }
+      let error = null;
+      try {
+        actionCallback(actionId);
+      } catch (err) {
+        error = {
+          line: err && Number.isFinite(err.line) ? err.line : 1,
+          message: err && err.message ? err.message : String(err),
+          kind: err && err.kind === "step_limit" ? "step_limit" : "runtime",
+        };
+      }
+      return {
+        ok: error === null,
+        canvasCommands,
+        audioCommands,
+        views,
+        output,
+        logs,
+        steps,
+        error,
+      };
+    },
+    stop() {
+      stopped = true;
+      tickCallback = null;
+      actionCallback = null;
+    },
+  };
+}
+
+function executeCompiledCode(compiledCode, runtime, ctx) {
+  const preparedCode = String(compiledCode ?? "").replace(
+    /^\s*const __env = Object\.create\(null\);/,
+    "/* __env provided by sandbox */"
+  );
+
+  const wrapped = `"use strict";
+let __line = 1;
+let __pipe = null;
+try {
+${preparedCode}
+} catch (__err) {
+  if (__err && __err.kind === "step_limit") throw __err;
+  const e = new Error(__err && __err.message ? __err.message : String(__err));
+  e.line = __line;
+  e.kind = "runtime";
+  throw e;
+}`;
+
+  // eslint-disable-next-line no-new-func
+  const runner = new Function(
+    "host",
+    "runtime",
+    "rt",
+    "__print",
+    "__step",
+    "__trace",
+    "__env",
+    "Math",
+    "self",
+    "globalThis",
+    "window",
+    "document",
+    "__TAURI_INTERNALS__",
+    "fetch",
+    "XMLHttpRequest",
+    "importScripts",
+    "WebSocket",
+    "indexedDB",
+    "navigator",
+    "location",
+    "localStorage",
+    "sessionStorage",
+    "Function",
+    "postMessage",
+    wrapped
+  );
+
+  runner(
+    ctx.host,
+    runtime,
+    runtime,
+    ctx.host.print,
+    ctx.__step,
+    ctx.__trace,
+    ctx.__env,
+    Math,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined
+  );
+}
+
+/**
+ * Compile a source program using a dynamic bundle's compilerCode synchronously.
+ */
+export function compileBundleSync({ compilerCode = "", source = "", options = {} } = {}) {
+  try {
+    const compilerExports = evaluateModule(compilerCode, "lang/compiler.js");
+    const compileFn = resolveCompileFn(compilerExports);
+    if (!compileFn) {
+      return {
+        ok: false,
+        code: "",
+        tokens: [],
+        ast: [],
+        lineMap: [],
+        error: { line: 1, message: "lang/compiler.js must export a compile(source, options) function.", kind: "compile" },
+      };
+    }
+    const res = compileFn(String(source ?? ""), options && typeof options === "object" ? options : {});
+    if (!res || typeof res !== "object") {
+      return {
+        ok: false,
+        code: "",
+        tokens: [],
+        ast: [],
+        lineMap: [],
+        error: { line: 1, message: "compile() must return an object { ok, code, tokens, ast, lineMap, error }.", kind: "compile" },
+      };
+    }
+    return {
+      ok: Boolean(res.ok),
+      code: typeof res.code === "string" ? res.code : "",
+      tokens: Array.isArray(res.tokens) ? cloneJsonSafe(res.tokens) || [] : [],
+      ast: Array.isArray(res.ast) ? cloneJsonSafe(res.ast) || [] : [],
+      lineMap: Array.isArray(res.lineMap) ? cloneJsonSafe(res.lineMap) || [] : [],
+      error: res.error ? cloneJsonSafe(res.error) : null,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      code: "",
+      tokens: [],
+      ast: [],
+      lineMap: [],
+      error: {
+        line: err && Number.isFinite(err.line) ? err.line : 1,
+        message: err && err.message ? err.message : String(err),
+        kind: "compile",
+      },
+    };
+  }
+}
+
+function emptyRunResult(error = null, durationMs = 0) {
+  return {
+    ok: error === null,
+    output: [],
+    logs: [],
+    canvasCommands: [],
+    audioCommands: [],
+    views: [],
+    hasTick: false,
+    hasAction: false,
+    steps: 0,
+    durationMs,
+    trace: [],
+    finalEnv: {},
+    error,
+  };
+}
+
+function runBundleSyncInternal({
+  compilerCode = "",
+  runtimeCode = "",
+  source = "",
+  options = {},
+  maxSteps = MAX_STEPS,
+  debug = false,
+  initialEnv = null,
+} = {}) {
+  const start = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const compiled = compileBundleSync({ compilerCode, source, options });
+
+  if (!compiled.ok) {
+    const end = typeof performance !== "undefined" ? performance.now() : Date.now();
+    return {
+      result: emptyRunResult(compiled.error, Math.max(0, Math.round((end - start) * 10) / 10)),
+      ctx: null,
+    };
+  }
+
+  const ctx = createHostContext(maxSteps, { debug, initialEnv });
+  let error = null;
+
+  try {
+    let runtime = null;
+    if (typeof runtimeCode === "string" && runtimeCode.trim()) {
+      const runtimeExports = evaluateModule(runtimeCode, "lang/runtime.js");
+      const createRuntimeFn = resolveCreateRuntimeFn(runtimeExports);
+      if (createRuntimeFn) {
+        runtime = createRuntimeFn(ctx.host);
+      }
+    }
+    executeCompiledCode(compiled.code, runtime, ctx);
+  } catch (err) {
     error = {
       line: err && Number.isFinite(err.line) ? err.line : 1,
       message: err && err.message ? err.message : String(err),
@@ -807,37 +879,93 @@ ${preparedCode}
 
   const end = typeof performance !== "undefined" ? performance.now() : Date.now();
   const durationMs = Math.max(0, Math.round((end - start) * 10) / 10);
+  const hasTick = error === null && ctx.hasTick();
+  const hasAction = error === null && ctx.hasAction();
 
   return {
-    ok: error === null,
-    output: ctx.output,
-    commands: ctx.commands,
-    artifacts: ctx.artifacts,
-    steps: ctx.getSteps(),
-    durationMs,
-    trace: ctx.trace,
-    finalEnv: ctx.getFinalEnv(),
-    error,
+    result: {
+      ok: error === null,
+      output: ctx.getOutput(),
+      logs: ctx.getLogs(),
+      canvasCommands: ctx.getCanvasCommands(),
+      audioCommands: ctx.getAudioCommands(),
+      views: ctx.getViews(),
+      hasTick,
+      hasAction,
+      steps: ctx.getSteps(),
+      durationMs,
+      trace: ctx.getTrace(),
+      finalEnv: ctx.getFinalEnv(),
+      error,
+    },
+    ctx: hasTick || hasAction ? ctx : null,
+  };
+}
+
+/**
+ * Compile and run a dynamic language bundle synchronously using the exact
+ * same stripModuleExports() + shadowed strict-mode Function logic as the worker.
+ */
+export function runBundleSync(args = {}) {
+  const { result } = runBundleSyncInternal(args);
+  return result;
+}
+
+function normalizeWorkerRunResult(data) {
+  return {
+    ok: Boolean(data?.ok),
+    output: Array.isArray(data?.output) ? data.output : [],
+    logs: Array.isArray(data?.logs) ? data.logs : [],
+    canvasCommands: Array.isArray(data?.canvasCommands) ? data.canvasCommands : [],
+    audioCommands: Array.isArray(data?.audioCommands) ? data.audioCommands : [],
+    views: Array.isArray(data?.views) ? data.views : [],
+    hasTick: Boolean(data?.hasTick),
+    hasAction: Boolean(data?.hasAction),
+    steps: Number.isFinite(data?.steps) ? data.steps : 0,
+    durationMs: Number.isFinite(data?.durationMs) ? data.durationMs : 0,
+    trace: Array.isArray(data?.trace) ? data.trace : [],
+    finalEnv: data?.finalEnv && typeof data.finalEnv === "object" ? data.finalEnv : {},
+    error: data?.error ?? null,
+  };
+}
+
+function normalizeFrameResult(data) {
+  return {
+    ok: Boolean(data?.ok),
+    canvasCommands: Array.isArray(data?.canvasCommands) ? data.canvasCommands : [],
+    audioCommands: Array.isArray(data?.audioCommands) ? data.audioCommands : [],
+    views: Array.isArray(data?.views) ? data.views : [],
+    output: Array.isArray(data?.output) ? data.output : [],
+    logs: Array.isArray(data?.logs) ? data.logs : [],
+    steps: Number.isFinite(data?.steps) ? data.steps : 0,
+    error: data?.error ?? null,
   };
 }
 
 let workerRequestSeq = 0;
 
 /**
- * Execute compiled JavaScript asynchronously inside a dedicated Web Worker
- * with a hard timeout (calls worker.terminate() on hang).
- * Automatically falls back to synchronous runInSandbox() when Worker is unavailable (e.g. Node CLI).
+ * One-shot async execution inside a dedicated Web Worker with a hard
+ * worker.terminate() timeout. Falls back to runBundleSync() when Worker
+ * is unavailable (e.g., Node.js CLI tests).
  */
-export function runInSandboxAsync(compiledCode, options = {}) {
-  const maxSteps = Number.isFinite(options.maxSteps) ? options.maxSteps : MAX_STEPS;
-  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 3000;
-  const debug = Boolean(options && options.debug);
-  const initialEnv = options && options.initialEnv && typeof options.initialEnv === "object"
-    ? options.initialEnv
-    : null;
+export function runBundleAsync({
+  compilerCode = "",
+  runtimeCode = "",
+  source = "",
+  options = {},
+  maxSteps = MAX_STEPS,
+  timeoutMs = 3000,
+  debug = false,
+  initialEnv = null,
+} = {}) {
+  const limit = Number.isFinite(maxSteps) ? maxSteps : MAX_STEPS;
+  const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 3000;
 
   if (typeof Worker === "undefined") {
-    return Promise.resolve(runInSandbox(compiledCode, { maxSteps, debug, initialEnv }));
+    return Promise.resolve(
+      runBundleSync({ compilerCode, runtimeCode, source, options, maxSteps: limit, debug, initialEnv })
+    );
   }
 
   return new Promise((resolve) => {
@@ -871,125 +999,340 @@ export function runInSandboxAsync(compiledCode, options = {}) {
     try {
       worker = new Worker(new URL("./sandbox-worker.js", import.meta.url), { type: "module" });
     } catch {
-      // Fallback to synchronous sandbox if module Worker cannot be created in this environment.
-      finish(runInSandbox(compiledCode, { maxSteps, debug, initialEnv }));
+      finish(
+        runBundleSync({ compilerCode, runtimeCode, source, options, maxSteps: limit, debug, initialEnv })
+      );
       return;
     }
 
     timerId = setTimeout(() => {
-      finish({
-        ok: false,
-        output: [],
-        commands: [],
-        artifacts: createEmptyArtifacts(),
-        steps: 0,
-        durationMs: timeoutMs,
-        trace: [],
-        finalEnv: {},
-        error: {
-          line: 1,
-          message: `Execution timed out after ${timeoutMs}ms and the sandbox worker was terminated.`,
-          kind: "step_limit",
-        },
-      });
-    }, timeoutMs);
+      finish(
+        emptyRunResult(
+          {
+            line: 1,
+            message: `Execution timed out after ${timeout}ms and the sandbox worker was terminated.`,
+            kind: "step_limit",
+          },
+          timeout
+        )
+      );
+    }, timeout);
 
     worker.onmessage = ({ data }) => {
       if (!data || data.id !== id) return;
-      const commands = Array.isArray(data.commands) ? data.commands : [];
-      const fallbackArtifacts = createEmptyArtifacts();
-      const rawArtifacts = data.artifacts && typeof data.artifacts === "object" ? data.artifacts : {};
-      const artifacts = {
-        canvas: Array.isArray(rawArtifacts.canvas) ? rawArtifacts.canvas : commands,
-        story: rawArtifacts.story && typeof rawArtifacts.story === "object" ? rawArtifacts.story : fallbackArtifacts.story,
-        data: rawArtifacts.data && typeof rawArtifacts.data === "object" ? rawArtifacts.data : fallbackArtifacts.data,
-        audio: rawArtifacts.audio && typeof rawArtifacts.audio === "object" ? rawArtifacts.audio : fallbackArtifacts.audio,
-        rules: rawArtifacts.rules && typeof rawArtifacts.rules === "object" ? rawArtifacts.rules : fallbackArtifacts.rules,
-      };
-      finish({
-        ok: Boolean(data.ok),
-        output: Array.isArray(data.output) ? data.output : [],
-        commands: artifacts.canvas,
-        artifacts,
-        steps: Number.isFinite(data.steps) ? data.steps : 0,
-        durationMs: Number.isFinite(data.durationMs) ? data.durationMs : 0,
-        trace: Array.isArray(data.trace) ? data.trace : [],
-        finalEnv: data.finalEnv && typeof data.finalEnv === "object" ? data.finalEnv : {},
-        error: data.error ?? null,
-      });
+      finish(normalizeWorkerRunResult(data));
     };
 
     worker.onerror = (event) => {
-      finish({
-        ok: false,
-        output: [],
-        commands: [],
-        artifacts: createEmptyArtifacts(),
-        steps: 0,
-        durationMs: 0,
-        trace: [],
-        finalEnv: {},
-        error: {
+      finish(
+        emptyRunResult({
           line: 1,
           message: event?.message || "Sandbox worker encountered an unexpected error.",
           kind: "runtime",
-        },
-      });
+        })
+      );
     };
 
     worker.postMessage({
       id,
-      compiledCode: String(compiledCode ?? ""),
-      maxSteps,
-      debug,
-      initialEnv,
+      type: "run",
+      compilerCode: String(compilerCode ?? ""),
+      runtimeCode: String(runtimeCode ?? ""),
+      source: String(source ?? ""),
+      options: options && typeof options === "object" ? options : {},
+      maxSteps: limit,
+      debug: Boolean(debug),
+      initialEnv: initialEnv && typeof initialEnv === "object" ? initialEnv : null,
     });
   });
 }
 
 /**
- * Render captured 2D canvas commands onto a 320x240 HTMLCanvasElement.
+ * Create a live worker session that stays alive when `hasTick` or `hasAction`
+ * is true, and terminates cleanly on Stop / Restart / unmount.
+ *
+ * Methods: { compile(args), run(args), tick(dt, input), action(actionId), stop(), terminate(), onFrame(cb) }
  */
-export function renderCanvasCommands(canvasEl, commands) {
-  if (!canvasEl) return;
-  const ctx = canvasEl.getContext("2d");
-  if (!ctx) return;
+export function createSandboxSession() {
+  let worker = null;
+  let syncCtx = null;
+  let alive = false;
+  let pending = new Map();
+  let frameListeners = new Set();
 
-  // Reset to clean dark surface
-  ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
-  ctx.fillStyle = "#0b0e14";
-  ctx.fillRect(0, 0, canvasEl.width, canvasEl.height);
-
-  for (const cmd of commands || []) {
-    switch (cmd.type) {
-      case "clear":
-        ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
-        ctx.fillStyle = "#0b0e14";
-        ctx.fillRect(0, 0, canvasEl.width, canvasEl.height);
-        break;
-      case "circle":
-        ctx.beginPath();
-        ctx.arc(cmd.x, cmd.y, Math.max(0, cmd.r), 0, Math.PI * 2);
-        ctx.fillStyle = cmd.color;
-        ctx.fill();
-        break;
-      case "rect":
-        ctx.fillStyle = cmd.color;
-        ctx.fillRect(cmd.x, cmd.y, cmd.w, cmd.h);
-        break;
-      case "line":
-        ctx.beginPath();
-        ctx.moveTo(cmd.x1, cmd.y1);
-        ctx.lineTo(cmd.x2, cmd.y2);
-        ctx.strokeStyle = cmd.color;
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        break;
-      case "text":
-        ctx.fillStyle = cmd.color || "#e5e7eb";
-        ctx.font = `${Number(cmd.size) || 14}px system-ui, -apple-system, sans-serif`;
-        ctx.fillText(String(cmd.text ?? ""), cmd.x, cmd.y);
-        break;
+  const emitFrame = (frame) => {
+    for (const cb of frameListeners) {
+      try {
+        cb(frame);
+      } catch {
+        // Isolate frame listener errors from session state.
+      }
     }
-  }
+  };
+
+  const rejectAllPending = (fallbackResult) => {
+    const entries = [...pending.values()];
+    pending.clear();
+    for (const item of entries) {
+      if (item.timerId !== null) clearTimeout(item.timerId);
+      item.resolve(fallbackResult);
+    }
+  };
+
+  const killWorker = () => {
+    if (worker) {
+      try {
+        worker.terminate();
+      } catch {
+        // Ignore termination errors.
+      }
+      worker = null;
+    }
+    alive = false;
+    if (syncCtx) {
+      syncCtx.stop();
+      syncCtx = null;
+    }
+  };
+
+  const ensureWorker = () => {
+    if (worker) return worker;
+    if (typeof Worker === "undefined") return null;
+    try {
+      const w = new Worker(new URL("./sandbox-worker.js", import.meta.url), { type: "module" });
+      w.onmessage = ({ data }) => {
+        if (!data || typeof data !== "object") return;
+        const entry = pending.get(data.id);
+        if (!entry) return;
+        pending.delete(data.id);
+        if (entry.timerId !== null) clearTimeout(entry.timerId);
+
+        if (data.type === "compiled") {
+          entry.resolve({
+            ok: Boolean(data.ok),
+            code: typeof data.code === "string" ? data.code : "",
+            tokens: Array.isArray(data.tokens) ? data.tokens : [],
+            ast: Array.isArray(data.ast) ? data.ast : [],
+            lineMap: Array.isArray(data.lineMap) ? data.lineMap : [],
+            error: data.error ?? null,
+          });
+        } else if (data.type === "result") {
+          const normalized = normalizeWorkerRunResult(data);
+          alive = normalized.hasTick || normalized.hasAction;
+          if (!alive) {
+            killWorker();
+          }
+          entry.resolve(normalized);
+        } else if (data.type === "tick-result" || data.type === "action-result") {
+          const frame = normalizeFrameResult(data);
+          emitFrame(frame);
+          entry.resolve(frame);
+        } else {
+          entry.resolve(data);
+        }
+      };
+
+      w.onerror = (event) => {
+        const msg = event?.message || "Sandbox worker encountered an unexpected error.";
+        killWorker();
+        rejectAllPending(emptyRunResult({ line: 1, message: msg, kind: "runtime" }));
+      };
+
+      worker = w;
+      return w;
+    } catch {
+      return null;
+    }
+  };
+
+  const sendMessage = (payload, timeoutMs = 0, onTimeout = null) => {
+    const w = ensureWorker();
+    if (!w) return null;
+    const id = ++workerRequestSeq;
+    return new Promise((resolve) => {
+      let timerId = null;
+      if (timeoutMs > 0) {
+        timerId = setTimeout(() => {
+          pending.delete(id);
+          killWorker();
+          resolve(onTimeout ? onTimeout() : emptyRunResult({
+            line: 1,
+            message: `Execution timed out after ${timeoutMs}ms and the sandbox worker was terminated.`,
+            kind: "step_limit",
+          }, timeoutMs));
+        }, timeoutMs);
+      }
+      pending.set(id, { resolve, timerId });
+      w.postMessage({ ...payload, id });
+    });
+  };
+
+  return {
+    compile({ compilerCode = "", source = "", options = {} } = {}) {
+      const p = sendMessage({
+        type: "compile",
+        compilerCode: String(compilerCode ?? ""),
+        source: String(source ?? ""),
+        options: options && typeof options === "object" ? options : {},
+      }, 3000, () => ({
+        ok: false,
+        code: "",
+        tokens: [],
+        ast: [],
+        lineMap: [],
+        error: { line: 1, message: "Compile timed out.", kind: "compile" },
+      }));
+      if (p) return p;
+      return Promise.resolve(compileBundleSync({ compilerCode, source, options }));
+    },
+
+    run({
+      compilerCode = "",
+      runtimeCode = "",
+      source = "",
+      options = {},
+      maxSteps = MAX_STEPS,
+      timeoutMs = 3000,
+      debug = false,
+      initialEnv = null,
+    } = {}) {
+      // Stop any previous active session before starting a fresh run
+      if (syncCtx) {
+        syncCtx.stop();
+        syncCtx = null;
+      }
+      const limit = Number.isFinite(maxSteps) ? maxSteps : MAX_STEPS;
+      const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 3000;
+
+      const p = sendMessage(
+        {
+          type: "run",
+          compilerCode: String(compilerCode ?? ""),
+          runtimeCode: String(runtimeCode ?? ""),
+          source: String(source ?? ""),
+          options: options && typeof options === "object" ? options : {},
+          maxSteps: limit,
+          debug: Boolean(debug),
+          initialEnv: initialEnv && typeof initialEnv === "object" ? initialEnv : null,
+        },
+        timeout,
+        () => emptyRunResult(
+          {
+            line: 1,
+            message: `Execution timed out after ${timeout}ms and the sandbox worker was terminated.`,
+            kind: "step_limit",
+          },
+          timeout
+        )
+      );
+      if (p) return p;
+
+      // Sync fallback (Node.js / no Worker)
+      const { result, ctx } = runBundleSyncInternal({
+        compilerCode,
+        runtimeCode,
+        source,
+        options,
+        maxSteps: limit,
+        debug,
+        initialEnv,
+      });
+      syncCtx = ctx;
+      alive = Boolean(ctx);
+      return Promise.resolve(result);
+    },
+
+    tick(dt = 16.67, input = {}) {
+      if (worker && alive) {
+        return sendMessage(
+          { type: "tick", dt, input },
+          1000,
+          () => ({
+            ok: false,
+            canvasCommands: [],
+            audioCommands: [],
+            views: [],
+            output: [],
+            logs: [],
+            steps: 0,
+            error: { line: 1, message: "Tick timed out and worker was terminated.", kind: "step_limit" },
+          })
+        );
+      }
+      if (syncCtx && alive) {
+        const frame = syncCtx.runTick(dt, input);
+        emitFrame(frame);
+        return Promise.resolve(frame);
+      }
+      return Promise.resolve({
+        ok: true,
+        canvasCommands: [],
+        audioCommands: [],
+        views: [],
+        output: [],
+        logs: [],
+        steps: 0,
+        error: null,
+      });
+    },
+
+    action(actionId) {
+      if (worker && alive) {
+        return sendMessage(
+          { type: "action", actionId },
+          2000,
+          () => ({
+            ok: false,
+            canvasCommands: [],
+            audioCommands: [],
+            views: [],
+            output: [],
+            logs: [],
+            steps: 0,
+            error: { line: 1, message: "Action timed out and worker was terminated.", kind: "step_limit" },
+          })
+        );
+      }
+      if (syncCtx && alive) {
+        const frame = syncCtx.runAction(actionId);
+        emitFrame(frame);
+        return Promise.resolve(frame);
+      }
+      return Promise.resolve({
+        ok: true,
+        canvasCommands: [],
+        audioCommands: [],
+        views: [],
+        output: [],
+        logs: [],
+        steps: 0,
+        error: null,
+      });
+    },
+
+    stop() {
+      if (worker) {
+        try {
+          worker.postMessage({ id: ++workerRequestSeq, type: "stop" });
+        } catch {
+          // Ignore post errors if worker already closed.
+        }
+      }
+      killWorker();
+      rejectAllPending(emptyRunResult({ line: 1, message: "Execution stopped.", kind: "runtime" }));
+    },
+
+    terminate() {
+      killWorker();
+      rejectAllPending(emptyRunResult({ line: 1, message: "Sandbox session terminated.", kind: "runtime" }));
+      frameListeners.clear();
+    },
+
+    onFrame(cb) {
+      if (typeof cb === "function") {
+        frameListeners.add(cb);
+      }
+      return () => frameListeners.delete(cb);
+    },
+  };
 }

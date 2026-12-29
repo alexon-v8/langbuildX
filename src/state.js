@@ -1,13 +1,12 @@
 /**
- * langbuildX — Central Studio State, Pub/Sub & Undo Store
+ * langbuildX — Central Studio State, Pub/Sub & Persistence Store
+ * Zero hardcoded languages/presets. Starts in blank-slate (`bundle: null`).
  */
 
-import { PRESETS, cloneIR } from "./ir-schema.js";
 import { saveWorkspaceStateNow, createDebouncedSaver } from "./storage.js";
 
-export const STORAGE_HIDE_WELCOME = "langbuildx_hide_welcome";
-export const STORAGE_WORKSPACE_MODE = "langbuildx_workspace_mode_v1";
-export const STORAGE_THEME = "langbuildx_theme_v1";
+export const STORAGE_WORKSPACE_MODE = "langbuildx_workspace_mode_v2";
+export const STORAGE_THEME = "langbuildx_theme_v2";
 
 export function readWorkspaceMode() {
   try {
@@ -41,108 +40,31 @@ export function writeTheme(theme) {
   return safe;
 }
 
-export const RULE_META = {
-  PRINT: {
-    title: "Show a message",
-    helperSlots: ["value", "expr", "message"],
-    requiredGroups: [["expr", "value", "message"]],
-  },
-  SET_VAR: {
-    title: "Remember a value",
-    helperSlots: ["name", "value", "expr"],
-    requiredGroups: [["name"], ["expr", "value"]],
-  },
-  IF: {
-    title: "Check a condition",
-    helperSlots: ["condition", "cond"],
-    requiredGroups: [["cond", "condition"]],
-  },
-  ELSE: {
-    title: "Otherwise do this",
-    helperSlots: [],
-    requiredGroups: [],
-  },
-  REPEAT_N: {
-    title: "Repeat N times",
-    helperSlots: ["times", "count"],
-    requiredGroups: [["count", "times"]],
-  },
-  WHILE: {
-    title: "Repeat while true",
-    helperSlots: ["condition", "cond"],
-    requiredGroups: [["cond", "condition"]],
-  },
-  CLEAR_CANVAS: {
-    title: "Clear canvas",
-    helperSlots: [],
-    requiredGroups: [],
-  },
-  DRAW_CIRCLE: {
-    title: "Draw a circle",
-    helperSlots: ["x", "y", "r", "color"],
-    requiredGroups: [["x"], ["y"], ["r", "size"], ["color"]],
-  },
-  DRAW_RECT: {
-    title: "Draw a rectangle",
-    helperSlots: ["x", "y", "w", "h", "color"],
-    requiredGroups: [["x"], ["y"], ["w"], ["h"], ["color"]],
-  },
-  DRAW_LINE: {
-    title: "Draw a line",
-    helperSlots: ["x1", "y1", "x2", "y2", "color"],
-    requiredGroups: [["x1"], ["y1"], ["x2"], ["y2"], ["color"]],
-  },
-  MACRO: {
-    title: "Custom shortcut",
-    helperSlots: ["value", "name"],
-    requiredGroups: [],
-  },
-};
-
-export const ACCORDION_GROUPS = [
-  { id: "talk", label: "Talk (Output)", actions: ["PRINT"] },
-  { id: "remember", label: "Remember (Variables)", actions: ["SET_VAR"] },
-  { id: "decide", label: "Decide (If / Else)", actions: ["IF", "ELSE"] },
-  { id: "repeat", label: "Repeat (Loops)", actions: ["REPEAT_N", "WHILE"] },
-  { id: "draw", label: "Draw (Canvas)", actions: ["CLEAR_CANVAS", "DRAW_CIRCLE", "DRAW_RECT", "DRAW_LINE"] },
-  { id: "shortcuts", label: "Custom Shortcuts", actions: ["MACRO"], isMacros: true },
-  { id: "operators", label: "Words & Math (Operators)", isOperators: true },
-];
-
-export const OPERATOR_LABELS = {
-  "+": "Plus",
-  "-": "Minus",
-  "*": "Times",
-  "/": "Divide",
-  "==": "Equals",
-  "!=": "Not equal",
-  ">": "Greater",
-  "<": "Less",
-  and: "And",
-  or: "Or",
-};
-
 const state = {
-  presetId: "english-like",
-  activeIR: cloneIR(PRESETS["english-like"].ir),
+  /** Active dynamic language bundle ({ manifest, compilerCode, runtimeCode, tests, files }) or null on blank-slate launch */
+  bundle: null,
+  /** False when an external .lbx bundle is imported until user clicks Trust & Run */
+  bundleTrusted: true,
+  vfs: null,
   errorLine: null,
   activeLine: 1,
   hasRun: false,
   lastCompiled: null,
   lastAst: [],
+  lastTokens: [],
   lastEnv: {},
   lastOutput: [],
-  lastArtifacts: null,
+  lastLogs: [],
+  lastCanvasCommands: [],
+  lastViews: [],
+  hasTick: false,
+  hasAction: false,
   workspaceMode: "simple",
   theme: "soft-dark",
   breakpoints: new Set(),
   debugSession: null,
-  leftPct: 30,
-  rightPct: 30,
-  openAccordions: new Set(["talk"]),
-  macroFormOpen: false,
-  hasTrustedJsMacros: false,
-  untrustedJsMacros: [],
+  leftPct: 28,
+  rightPct: 32,
   brain: "builtin",
   localServer: null,
   discoveredLocalServers: [],
@@ -166,15 +88,12 @@ const state = {
     open: false,
     running: false,
     abortController: null,
-    pendingProposal: null,
-    undoSnapshot: null,
     lastPrompt: "",
     dismissedLocalBanner: false,
   },
 };
 
 const listeners = new Map();
-const undoStack = [];
 let saveIndicatorTimer = null;
 let editorValueGetter = () => document.getElementById("code-editor")?.value ?? "";
 
@@ -218,26 +137,6 @@ export function emit(event, payload) {
   }
 }
 
-export function pushUndoSnapshot(snap) {
-  if (!snap) return;
-  undoStack.push(snap);
-  state.ai.undoSnapshot = snap;
-  emit("undo", snap);
-}
-
-export function popUndoSnapshot() {
-  const snap = undoStack.pop() || null;
-  state.ai.undoSnapshot = undoStack[undoStack.length - 1] || null;
-  emit("undo", state.ai.undoSnapshot);
-  return snap;
-}
-
-export function clearUndo() {
-  undoStack.length = 0;
-  state.ai.undoSnapshot = null;
-  emit("undo", null);
-}
-
 export function setStatus(label, mode = "ready") {
   const pill = document.getElementById("status-pill");
   if (pill) {
@@ -267,19 +166,22 @@ const debouncedSaver = createDebouncedSaver((payload) => {
 }, 300);
 
 export function scheduleSave() {
+  if (!state.bundle) return;
+  const entryFile = state.bundle.manifest?.entryFile || `main.${state.bundle.manifest?.fileExt || "txt"}`;
+  const code = editorValueGetter();
+  const nextFiles = { ...(state.bundle.files || {}), [entryFile]: code };
+  state.bundle.files = nextFiles;
   debouncedSaver.schedule({
-    presetId: state.presetId,
-    activeIR: cloneIR(state.activeIR),
-    code: editorValueGetter(),
+    bundle: state.bundle,
+    trusted: state.bundleTrusted,
+    code,
   });
 }
 
 export function cancelScheduledSave() {
   try {
     debouncedSaver.cancel?.();
-  } catch {
-    // Ignore if debouncer has no cancel method
-  }
+  } catch {}
 }
 
 export function bindDialogBackdrop(dialog) {
@@ -355,5 +257,3 @@ export function bindResizeGutters(workspaceId = "workspace", leftId = "gutter-le
   bind(right, "right");
   apply();
 }
-
-

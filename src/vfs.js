@@ -1,12 +1,18 @@
 /**
- * langbuildX — Virtual Multi-File Project Workspace (VFS)
+ * langbuildX — Virtual Multi-File Project Workspace (VFS v2)
  * Strictly zero-dependency ES2022 module.
  */
 
-export const VFS_STORAGE_KEY = "langbuildx_vfs_v1";
+import { bundleToVfs, createEmptySkeleton, REQUIRED_BUNDLE_FILES } from "./lang-host.js";
 
-const PROTECTED_FILES = new Set(["main.lbx", "language.ir.json"]);
-const DEFAULT_ORDER = ["main.lbx", "helpers.lbx", "language.ir.json", "tests.json"];
+export const VFS_STORAGE_KEY = "langbuildx_vfs_v2";
+
+const PROTECTED_FILES = new Set([
+  "language.manifest.json",
+  "lang/compiler.js",
+  "lang/runtime.js",
+]);
+const DEFAULT_ORDER = [...REQUIRED_BUNDLE_FILES];
 
 /**
  * Check whether a file is protected from rename or deletion.
@@ -22,7 +28,7 @@ function inferLanguage(name) {
   if (lower.endsWith(".md") || lower.endsWith(".txt")) return "text";
   if (lower.endsWith(".html")) return "html";
   if (lower.endsWith(".css")) return "css";
-  return "lbx";
+  return "text";
 }
 
 function normalizeFileName(raw) {
@@ -46,68 +52,39 @@ function cloneVfs(vfs) {
       updatedAt: typeof v === "object" && typeof v?.updatedAt === "number" ? v.updatedAt : Date.now(),
     };
   }
+  const fallbackActive = Object.keys(files).find((k) => !PROTECTED_FILES.has(k) && k !== "tests.json")
+    ?? Object.keys(files)[0]
+    ?? "language.manifest.json";
   const activeFile = typeof vfs?.activeFile === "string" && files[vfs.activeFile]
     ? vfs.activeFile
-    : (files["main.lbx"] ? "main.lbx" : Object.keys(files)[0] ?? "main.lbx");
+    : fallbackActive;
   return {
-    version: 1,
+    version: 2,
     activeFile,
     files,
   };
 }
 
-function makeHelpersStarter(ir) {
-  const prefix = String(ir?.meta?.commentPrefix || "#").trim() || "#";
-  const langName = String(ir?.meta?.name || "your language");
-  const sampleRule = Array.isArray(ir?.rules) && ir.rules[0];
-  const exampleLine = sampleRule?.example
-    ? `${prefix} Example: ${sampleRule.example}`
-    : `${prefix} Add reusable snippets here.`;
-  return [
-    `${prefix} helpers.lbx — starter notes & helper snippets for ${langName}`,
-    `${prefix} Use this file to sketch patterns, edge cases, or alternate programs.`,
-    exampleLine,
-    "",
-  ].join("\n");
-}
-
 /**
- * Create a fresh default VFS populated with main.lbx, helpers.lbx, language.ir.json, and tests.json.
+ * Create a VFS populated from a validated/raw language bundle object.
  */
-export function createDefaultVfs(ir = {}, mainCode = "") {
-  const now = Date.now();
-  const safeIr = ir && typeof ir === "object" ? ir : {};
-  const tests = Array.isArray(safeIr.tests) ? safeIr.tests : [];
-  return {
-    version: 1,
-    activeFile: "main.lbx",
-    files: {
-      "main.lbx": {
-        content: String(mainCode ?? ""),
-        language: "lbx",
-        updatedAt: now,
-      },
-      "helpers.lbx": {
-        content: makeHelpersStarter(safeIr),
-        language: "lbx",
-        updatedAt: now,
-      },
-      "language.ir.json": {
-        content: JSON.stringify(safeIr, null, 2),
-        language: "json",
-        updatedAt: now,
-      },
-      "tests.json": {
-        content: JSON.stringify(tests, null, 2),
-        language: "json",
-        updatedAt: now,
-      },
-    },
-  };
+export function createVfsFromBundle(bundle) {
+  return cloneVfs(bundleToVfs(bundle));
 }
 
 /**
- * Load persisted VFS from localStorage, returning null if missing or invalid.
+ * Create a default VFS: empty when called with no arguments, or populated from a bundle.
+ */
+export function createDefaultVfs(bundle = null) {
+  if (bundle && typeof bundle === "object") {
+    return createVfsFromBundle(bundle);
+  }
+  return createVfsFromBundle(createEmptySkeleton());
+}
+
+/**
+ * Load persisted v2 VFS from localStorage, returning null if missing or invalid.
+ * Intentionally ignores legacy v1 storage keys.
  */
 export function loadVfs() {
   try {
@@ -126,7 +103,7 @@ export function loadVfs() {
 }
 
 /**
- * Persist VFS to localStorage. Returns true on success.
+ * Persist v2 VFS to localStorage. Returns true on success.
  */
 export function saveVfs(vfs) {
   try {
@@ -206,7 +183,7 @@ export function createFile(vfs, name, content = "") {
 }
 
 /**
- * Pure file rename. Protects main.lbx and language.ir.json.
+ * Pure file rename. Protects language.manifest.json, lang/compiler.js, and lang/runtime.js.
  */
 export function renameFile(vfs, oldName, newName) {
   const cleanOld = normalizeFileName(oldName);
@@ -236,7 +213,7 @@ export function renameFile(vfs, oldName, newName) {
 }
 
 /**
- * Pure file deletion. Protects main.lbx and language.ir.json.
+ * Pure file deletion. Protects language.manifest.json, lang/compiler.js, and lang/runtime.js.
  */
 export function deleteFile(vfs, name) {
   const cleanName = normalizeFileName(name);
@@ -249,7 +226,7 @@ export function deleteFile(vfs, name) {
   }
   delete next.files[cleanName];
   if (next.activeFile === cleanName) {
-    next.activeFile = next.files["main.lbx"] ? "main.lbx" : (listFiles(next)[0] || "main.lbx");
+    next.activeFile = listFiles(next)[0] || "language.manifest.json";
   }
   return next;
 }
@@ -264,8 +241,10 @@ export function duplicateFile(vfs, name) {
     throw new Error(`File "${cleanName}" does not exist.`);
   }
   const dotIdx = cleanName.lastIndexOf(".");
-  const base = dotIdx > 0 ? cleanName.slice(0, dotIdx) : cleanName;
-  const ext = dotIdx > 0 ? cleanName.slice(dotIdx) : "";
+  const slashIdx = cleanName.lastIndexOf("/");
+  const hasExt = dotIdx > slashIdx + 1;
+  const base = hasExt ? cleanName.slice(0, dotIdx) : cleanName;
+  const ext = hasExt ? cleanName.slice(dotIdx) : "";
   let candidate = `${base}.copy${ext}`;
   let counter = 2;
   while (Object.prototype.hasOwnProperty.call(next.files, candidate)) {

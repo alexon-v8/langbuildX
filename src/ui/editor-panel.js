@@ -1,11 +1,10 @@
 /**
  * langbuildX — Editor & Bottom Inspector Panel
  * Code textarea, synced line-number gutter, active/error highlights,
- * Tab -> 2 spaces, Generated JS, Language JSON, and async Auto-Tests.
+ * Tab -> 2 spaces, Generated JS, Manifest JSON, and isolated Web Worker Auto-Tests.
  */
 
-import { compile } from "../compiler.js";
-import { runInSandboxAsync } from "../sandbox.js";
+import { runBundleAsync } from "../sandbox.js";
 import {
   getState,
   el,
@@ -32,6 +31,7 @@ export function getEditorEl() {
 }
 
 function getActiveLineNumber() {
+  if (!dom.editor) return 1;
   const pos = dom.editor.selectionStart || 0;
   return dom.editor.value.slice(0, pos).split("\n").length;
 }
@@ -67,9 +67,9 @@ export function updateEditorChrome() {
     hlFrag.appendChild(hRow);
   }
 
-  dom.editorGutter.innerHTML = "";
+  dom.editorGutter.textContent = "";
   dom.editorGutter.appendChild(gutterFrag);
-  dom.editorHighlightLayer.innerHTML = "";
+  dom.editorHighlightLayer.textContent = "";
   dom.editorHighlightLayer.appendChild(hlFrag);
 
   syncEditorScroll();
@@ -103,18 +103,21 @@ export function insertSnippetIntoEditor(snippet) {
   updateEditorChrome();
   scheduleSave();
 
-  dom.editorShell.classList.remove("flash-insert");
-  void dom.editorShell.offsetWidth;
-  dom.editorShell.classList.add("flash-insert");
+  if (dom.editorShell) {
+    dom.editorShell.classList.remove("flash-insert");
+    void dom.editorShell.offsetWidth;
+    dom.editorShell.classList.add("flash-insert");
+  }
 }
 
 export function formatGeneratedJsWithLineMap(code, lineMap) {
   if (!code) return "// No JavaScript generated";
-  return code
+  const map = lineMap && typeof lineMap === "object" ? lineMap : {};
+  return String(code)
     .split("\n")
     .map((line, i) => {
       const genNo = i + 1;
-      const srcNo = lineMap[genNo];
+      const srcNo = map[genNo];
       const tag = srcNo ? `  /* L${srcNo} */` : "";
       return `${String(genNo).padStart(3, " ")} | ${line}${tag}`;
     })
@@ -127,109 +130,146 @@ export function setGeneratedJsText(text) {
 
 export function refreshTestsSummary() {
   const state = getState();
-  const total = (state.activeIR.tests || []).length;
+  const tests = Array.isArray(state.bundle?.tests) ? state.bundle.tests : [];
+  const total = tests.length;
   const hasResults = dom.testsResults && dom.testsResults.children.length > 0;
   if (!dom.testsSummary) return;
+  if (!state.bundle) {
+    dom.testsSummary.textContent = "No language bundle loaded";
+    return;
+  }
   if (hasResults) {
     dom.testsSummary.textContent = total
-      ? `Rules changed — click Run All Tests to re-check (${total})`
-      : "No tests defined in this language yet";
+      ? `Bundle updated — click Run All Tests to re-check (${total})`
+      : "No tests defined in tests.json yet";
   } else {
     dom.testsSummary.textContent = total
-      ? `${total} test${total === 1 ? "" : "s"} ready for ${state.activeIR.meta.name}`
-      : "No tests defined in this language yet";
+      ? `${total} test${total === 1 ? "" : "s"} ready for ${state.bundle.manifest?.name || "language"}`
+      : "No tests defined in tests.json yet";
   }
 }
 
 export function syncJsonAndTests() {
+  const bundle = getState().bundle;
   if (dom.languageJsonView) {
-    dom.languageJsonView.textContent = JSON.stringify(getState().activeIR, null, 2);
+    dom.languageJsonView.textContent = bundle?.manifest
+      ? JSON.stringify(bundle.manifest, null, 2)
+      : "// No language manifest loaded";
   }
   refreshTestsSummary();
 }
 
 export function resetTestsPanel() {
-  if (dom.testsResults) dom.testsResults.innerHTML = "";
+  if (dom.testsResults) dom.testsResults.textContent = "";
   refreshTestsSummary();
 }
 
 export async function runAllTests() {
   const state = getState();
-  if (state.untrustedJsMacros.length > 0 && !state.hasTrustedJsMacros) {
+  if (!state.bundle) {
+    showToast("Open a .lbx bundle or create an Empty Skeleton first.", "warn");
+    return;
+  }
+  if (!state.bundleTrusted) {
     if (dom.testsSummary) {
-      dom.testsSummary.textContent = "Blocked: review JS macros banner before running tests.";
+      dom.testsSummary.textContent = "Blocked: click Trust & Run banner before running tests.";
     }
-    showToast("Review and trust or strip JS macros before running Auto-Tests.", "warn");
+    showToast("Trust this .lbx bundle before running Auto-Tests.", "warn");
     return;
   }
 
-  const tests = state.activeIR.tests || [];
-  dom.testsResults.innerHTML = "";
+  const tests = Array.isArray(state.bundle.tests) ? state.bundle.tests : [];
+  if (dom.testsResults) dom.testsResults.textContent = "";
   if (tests.length === 0) {
-    dom.testsSummary.textContent = "No tests defined.";
+    if (dom.testsSummary) dom.testsSummary.textContent = "No tests defined in tests.json.";
     return;
   }
 
   if (dom.runTestsBtn) dom.runTestsBtn.disabled = true;
-  dom.testsSummary.textContent = `Running ${tests.length} test${tests.length === 1 ? "" : "s"}…`;
+  if (dom.testsSummary) {
+    dom.testsSummary.textContent = `Running ${tests.length} test${tests.length === 1 ? "" : "s"}…`;
+  }
 
   try {
     let passed = 0;
     for (const test of tests) {
-      const compiled = compile(test.code, state.activeIR);
       let ok = false;
       let detail = "";
 
-      if (!compiled.ok) {
-        detail = `Compile error line ${compiled.error.line}: ${compiled.error.message}`;
-      } else {
-        const res = await runInSandboxAsync(compiled.code);
-        if (!res.ok) {
-          detail = `Runtime error line ${res.error.line}: ${res.error.message}`;
+      const res = await runBundleAsync({
+        compilerCode: state.bundle.compilerCode || "",
+        runtimeCode: state.bundle.runtimeCode || "",
+        source: String(test.code ?? ""),
+      });
+
+      if (!res.ok) {
+        if (test.expectNoError === false) {
+          ok = true;
         } else {
-          const expected = test.expectedOutput.map(String);
-          const actual = res.output.map(String);
-          ok =
-            expected.length === actual.length &&
-            expected.every((val, i) => val === actual[i]);
-          if (!ok) {
-            detail = `Expected: ${JSON.stringify(expected)} | Got: ${JSON.stringify(actual)}`;
+          detail = `Error${res.error?.line ? ` (line ${res.error.line})` : ""}: ${res.error?.message || "Execution failed"}`;
+        }
+      } else {
+        const failures = [];
+        if (Array.isArray(test.expectOutput)) {
+          const expected = test.expectOutput.map(String);
+          const actual = (res.output || []).map(String);
+          const match = expected.length === actual.length && expected.every((val, i) => val === actual[i]);
+          if (!match) {
+            failures.push(`Expected output: ${JSON.stringify(expected)} | Got: ${JSON.stringify(actual)}`);
           }
         }
+        if (typeof test.expectViews === "number") {
+          const gotViews = Array.isArray(res.views) ? res.views.length : 0;
+          if (gotViews < test.expectViews) {
+            failures.push(`Expected >= ${test.expectViews} views | Got: ${gotViews}`);
+          }
+        } else if (Array.isArray(test.expectViews)) {
+          const actualTypes = (res.views || []).map((v) => v?.type).filter(Boolean);
+          for (const reqType of test.expectViews) {
+            if (!actualTypes.includes(reqType)) {
+              failures.push(`Missing view type "${reqType}"`);
+            }
+          }
+        }
+        ok = failures.length === 0;
+        detail = failures.join("; ");
       }
 
       if (ok) passed += 1;
 
       const row = el("div", "test-row");
       const head = el("div", "test-row-head");
-      head.appendChild(el("span", null, test.name));
+      head.appendChild(el("span", null, test.name || "Unnamed test"));
       head.appendChild(el("span", `test-badge ${ok ? "pass" : "fail"}`, ok ? "PASS" : "FAIL"));
       row.appendChild(head);
       if (detail) {
         row.appendChild(el("div", "test-diff", detail));
       }
-      dom.testsResults.appendChild(row);
+      dom.testsResults?.appendChild(row);
     }
 
-    dom.testsSummary.textContent = `${passed} / ${tests.length} passed`;
+    if (dom.testsSummary) {
+      dom.testsSummary.textContent = `${passed} / ${tests.length} passed`;
+    }
   } finally {
     if (dom.runTestsBtn) dom.runTestsBtn.disabled = false;
   }
 }
 
 export function setStripTab(tabId) {
-  for (const tab of dom.stripTabs) {
+  for (const tab of dom.stripTabs || []) {
     tab.setAttribute("aria-selected", String(tab.dataset.stripTab === tabId));
   }
-  for (const [key, panel] of Object.entries(dom.stripPanels)) {
-    panel.hidden = key !== tabId;
+  for (const [key, panel] of Object.entries(dom.stripPanels || {})) {
+    if (panel) panel.hidden = key !== tabId;
   }
-  if (dom.bottomStrip.dataset.collapsed === "true") {
+  if (dom.bottomStrip?.dataset.collapsed === "true") {
     setStripCollapsed(false);
   }
 }
 
 export function setStripCollapsed(collapsed) {
+  if (!dom.bottomStrip || !dom.toggleStripBtn) return;
   dom.bottomStrip.dataset.collapsed = String(collapsed);
   dom.toggleStripBtn.setAttribute("aria-expanded", String(!collapsed));
   dom.toggleStripBtn.setAttribute(
@@ -262,57 +302,59 @@ export function initEditorPanel({ onRun } = {}) {
 
   registerEditorValueGetter(getEditorValue);
 
-  dom.editor.addEventListener("input", () => {
-    const state = getState();
-    if (state.errorLine !== null) {
-      state.errorLine = null;
-      setStatus("Ready", "ready");
-    }
-    updateEditorChrome();
-    scheduleSave();
-  });
-
-  dom.editor.addEventListener("scroll", syncEditorScroll);
-  dom.editor.addEventListener("click", updateEditorChrome);
-  dom.editor.addEventListener("keyup", (e) => {
-    if (
-      ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(
-        e.key
-      )
-    ) {
-      updateEditorChrome();
-    }
-  });
-
-  dom.editor.addEventListener("keydown", (e) => {
-    if (e.key === "Tab") {
-      e.preventDefault();
-      const start = dom.editor.selectionStart;
-      const end = dom.editor.selectionEnd;
-      const val = dom.editor.value;
-      dom.editor.value = val.slice(0, start) + "  " + val.slice(end);
-      dom.editor.selectionStart = dom.editor.selectionEnd = start + 2;
+  if (dom.editor) {
+    dom.editor.addEventListener("input", () => {
+      const state = getState();
+      if (state.errorLine !== null) {
+        state.errorLine = null;
+        setStatus("Ready", "ready");
+      }
       updateEditorChrome();
       scheduleSave();
-      return;
-    }
+    });
 
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-      e.preventDefault();
-      onRunHandler();
-    }
-  });
+    dom.editor.addEventListener("scroll", syncEditorScroll);
+    dom.editor.addEventListener("click", updateEditorChrome);
+    dom.editor.addEventListener("keyup", (e) => {
+      if (
+        ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(
+          e.key
+        )
+      ) {
+        updateEditorChrome();
+      }
+    });
 
-  dom.toggleStripBtn.addEventListener("click", () => {
-    setStripCollapsed(dom.bottomStrip.dataset.collapsed !== "true");
+    dom.editor.addEventListener("keydown", (e) => {
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const start = dom.editor.selectionStart;
+        const end = dom.editor.selectionEnd;
+        const val = dom.editor.value;
+        dom.editor.value = val.slice(0, start) + "  " + val.slice(end);
+        dom.editor.selectionStart = dom.editor.selectionEnd = start + 2;
+        updateEditorChrome();
+        scheduleSave();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        onRunHandler();
+      }
+    });
+  }
+
+  dom.toggleStripBtn?.addEventListener("click", () => {
+    setStripCollapsed(dom.bottomStrip?.dataset.collapsed !== "true");
   });
   for (const tab of dom.stripTabs) {
     tab.addEventListener("click", () => setStripTab(tab.dataset.stripTab));
   }
-  dom.runTestsBtn.addEventListener("click", () => {
+  dom.runTestsBtn?.addEventListener("click", () => {
     runAllTests();
   });
 
-  subscribe("ir-meta-changed", syncJsonAndTests);
+  subscribe("bundle-changed", syncJsonAndTests);
   subscribe("insert-snippet", insertSnippetIntoEditor);
 }
