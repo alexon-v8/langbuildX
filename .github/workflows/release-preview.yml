@@ -53,6 +53,14 @@ jobs:
             libgtk-3-dev \
             libsoup-3.0-dev
 
+      - name: Pre-sync frontendDist (src-tauri/dist)
+        shell: bash
+        run: |
+          rm -rf src-tauri/dist
+          mkdir -p src-tauri/dist
+          cp index.html styles.css src-tauri/dist/
+          cp -r src skills src-tauri/dist/
+
       - name: Build Tauri Preview & Draft Pre-release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -69,6 +77,7 @@ jobs:
             - **Offline Gemma 4 (E2B/E4B)** is Experimental.
           releaseDraft: true
           prerelease: true
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
 
       - name: Generate SHA-256 checksums for built bundles
