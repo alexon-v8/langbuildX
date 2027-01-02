@@ -3,14 +3,17 @@ use std::path::Path;
 
 fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dst)?;
+    println!("cargo:rerun-if-changed={}", src.display());
     for entry in fs::read_dir(src)? {
         let entry = entry?;
+        let path = entry.path();
         let ty = entry.file_type()?;
         let target = dst.join(entry.file_name());
         if ty.is_dir() {
-            copy_dir_all(&entry.path(), &target)?;
+            copy_dir_all(&path, &target)?;
         } else {
-            fs::copy(entry.path(), target)?;
+            println!("cargo:rerun-if-changed={}", path.display());
+            fs::copy(&path, target)?;
         }
     }
     Ok(())
@@ -35,10 +38,12 @@ fn sync_frontend_dist() {
         }
     }
 
-    let src_dir = web_root.join("src");
-    if src_dir.is_dir() {
-        println!("cargo:rerun-if-changed={}", src_dir.display());
-        copy_dir_all(&src_dir, &dist_dir.join("src")).expect("failed to copy src/ into dist/");
+    for dir_name in ["src", "skills"] {
+        let src_dir = web_root.join(dir_name);
+        if src_dir.is_dir() {
+            copy_dir_all(&src_dir, &dist_dir.join(dir_name))
+                .unwrap_or_else(|e| panic!("failed to copy {dir_name}/ into dist/: {e}"));
+        }
     }
 }
 

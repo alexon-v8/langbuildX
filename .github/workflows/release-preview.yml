@@ -1,0 +1,116 @@
+name: Release Preview (Tauri v2)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      build_android:
+        description: "Also attempt Android APK preview build (requires Android signing setup)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop-preview:
+    name: Desktop Preview (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-latest
+            args: ""
+          - platform: windows-latest
+            args: ""
+          - platform: macos-latest
+            args: ""
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libgtk-3-dev \
+            libsoup-3.0-dev
+
+      - name: Build Tauri Preview & Draft Pre-release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: src-tauri
+          tagName: ${{ github.ref_name }}
+          releaseName: "langbuildX ${{ github.ref_name }} (Web Beta + Preview Native)"
+          releaseBody: |
+            ## langbuildX ${{ github.ref_name }}
+            See `CHANGELOG.md` for full release notes.
+            - **Web Beta (recommended):** https://alexon-v8.github.io/langbuildX/
+            - **Desktop installers below are Preview builds** pending full hardware-level auth and file-association verification.
+            - **Offline Gemma 4 (E2B/E4B)** is Experimental.
+          releaseDraft: true
+          prerelease: true
+          args: ${{ matrix.args }}
+
+      - name: Generate SHA-256 checksums for built bundles
+        shell: bash
+        run: |
+          BUNDLE_DIR="src-tauri/target/release/bundle"
+          if [ -d "$BUNDLE_DIR" ]; then
+            find "$BUNDLE_DIR" -type f \( -name "*.deb" -o -name "*.AppImage" -o -name "*.rpm" -o -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.tar.gz" \) -print0 \
+              | sort -z \
+              | xargs -0 sha256sum > "checksums-${{ matrix.platform }}.txt" || true
+            if [ -s "checksums-${{ matrix.platform }}.txt" ]; then
+              cat "checksums-${{ matrix.platform }}.txt"
+            fi
+          fi
+
+      - name: Upload checksums artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checksums-${{ matrix.platform }}
+          path: checksums-${{ matrix.platform }}.txt
+          if-no-files-found: ignore
+
+  # Optional Android APK preview build — disabled by default on tag pushes
+  # so releases do not fail when Android signing secrets aren't configured.
+  # Trigger manually via workflow_dispatch with build_android=true.
+  # build-android-preview:
+  #   name: Android APK Preview
+  #   if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_android == true }}
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: actions/setup-java@v4
+  #       with:
+  #         distribution: temurin
+  #         java-version: "17"
+  #     - uses: android-actions/setup-android@v3
+  #     - uses: dtolnay/rust-toolchain@stable
+  #       with:
+  #         targets: aarch64-linux-android,armv7-linux-androideabi
+  #     - run: cargo install tauri-cli --version "^2"
+  #     - run: |
+  #         cd src-tauri
+  #         cargo tauri android init --ci
+  #         cargo tauri android build --apk

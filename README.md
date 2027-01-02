@@ -2,10 +2,12 @@
 
 **A blank-slate, zero-dependency, offline-first host for designing, running, debugging, and sharing custom programming languages — with dual-mode Online Puter.js AI and Offline Gemma 4 (E2B / E4B).**
 
+[![Status](https://img.shields.io/badge/Status-v0.1.0--beta-fbbf24?style=flat-square)](CHANGELOG.md)
 [![Live Studio](https://img.shields.io/badge/Live%20Studio-GitHub%20Pages-6ea8fe?style=flat-square)](https://alexon-v8.github.io/langbuildX/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20%2F%20No%20CDN-4ade80?style=flat-square)](#architecture)
 [![Offline First](https://img.shields.io/badge/Offline--First-Web%20%7C%20Desktop%20%7C%20Android-fbbf24?style=flat-square)](#quickstart)
 [![Tauri v2](https://img.shields.io/badge/Packaged%20With-Tauri%20v2-c084fc?style=flat-square)](#desktop-windows-macos-linux)
+[![License: MIT](https://img.shields.io/badge/License-MIT-94a3b8?style=flat-square)](LICENSE)
 
 **Open the Studio:** [https://alexon-v8.github.io/langbuildX/](https://alexon-v8.github.io/langbuildX/)
 
@@ -14,6 +16,8 @@
 ## Table of Contents
 
 - [What is langbuildX?](#what-is-langbuildx)
+- [Screenshots](#screenshots)
+- [Beta Status & Known Limits](#beta-status--known-limits)
 - [Key Features](#key-features)
 - [Quickstart](#quickstart)
   - [Web (No Install)](#web-no-install)
@@ -42,6 +46,24 @@ Start from an **Empty Skeleton** in the built-in Pro IDE, or import a portable *
 - dynamic **syntax highlighting** and **`Ctrl+Space` IntelliSense**,
 - an **isolated Web Worker sandbox** exposing 4 generic domain-agnostic primitives (`print`, 60fps `canvas` + input, offline WebAudio `audio`, and sanitized declarative `view` blocks),
 - **Auto-Tests**, **Tokens & AST** inspection, and **standalone offline `.html` export**.
+
+---
+
+## Screenshots
+
+| Blank-Slate Launcher | Pro IDE Workbench | Engine Settings & Auto-Failover |
+| --- | --- | --- |
+| ![langbuildX Blank-Slate Launcher](docs/screenshots/launcher.png) | ![langbuildX Pro IDE Mode](docs/screenshots/pro-ide.png) | ![langbuildX Engine Settings Drawer](docs/screenshots/engine-drawer.png) |
+
+---
+
+## Beta Status & Known Limits
+
+`langbuildX` is currently released as **`v0.1.0-beta`**. See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
+
+- **Web Beta ([GitHub Pages](https://alexon-v8.github.io/langbuildX/)):** Primary verified target — boots offline with zero CDN dependencies, zero external network requests, and full isolated Web Worker execution.
+- **Desktop (`.exe`/`.msi`, `.dmg`/`.AppImage`) & Android (`.apk`) — Preview:** Tauri v2 builds are labeled **Preview** pending broader hardware-level OAuth loopback and `.lbx` file-association testing.
+- **Offline Gemma 4 E2B / E4B — Experimental:** Browser WebGPU/OPFS inference requires WebGPU and sufficient device RAM (static hosts without COOP/COEP headers fall back to single-threaded WASM); native Desktop uses managed `litert-lm` / `llama-server`.
 
 ---
 
@@ -97,7 +119,7 @@ cargo tauri dev     # run desktop window in development
 cargo tauri build   # produce native installers (.exe/.msi, .dmg/.app, .AppImage/.deb)
 ```
 
-> `src-tauri/build.rs` automatically syncs `../index.html`, `../styles.css`, and `../src/` into `src-tauri/dist/` (`frontendDist: "./dist"`) so build artifacts are never recursively bundled.
+> `src-tauri/build.rs` automatically syncs `../index.html`, `../styles.css`, `../src/`, and `../skills/` into `src-tauri/dist/` (`frontendDist: "./dist"`) so build artifacts are never recursively bundled.
 
 ### Android (`.apk`)
 

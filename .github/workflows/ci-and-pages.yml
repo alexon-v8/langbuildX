@@ -1,0 +1,192 @@
+name: CI and GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Web, Skills & Tauri
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Syntax check JS modules & bridge script
+        run: |
+          node --check src/*.js src/ui/*.js scripts/*.mjs
+
+      - name: Verify zero external CDN tags in index.html & skills present
+        run: |
+          if grep -E '<(script|link)[^>]+(src|href)="https?://' index.html; then
+            echo "ERROR: External CDN script/link tag detected in index.html"
+            exit 1
+          fi
+          for skill in requirements-architect compiler-engineer domain-runtime-builder ide-integrator qa-verifier; do
+            test -f "skills/${skill}/SKILL.md" || { echo "Missing skills/${skill}/SKILL.md"; exit 1; }
+          done
+          echo "Zero external CDN tags and all 5 SKILL.md files present."
+
+      - name: Run Node.js unit checks (host primitives, PKCE, failover)
+        run: |
+          node --input-type=module <<'EOF'
+          import assert from "node:assert/strict";
+          import crypto from "node:crypto";
+          import {
+            createEmptySkeleton,
+            validateBundle,
+            sanitizeViewDescriptor,
+            stripModuleExports,
+          } from "./src/lang-host.js";
+          import { runBundleSync } from "./src/sandbox.js";
+          import {
+            DEFAULT_PUTER_MODEL,
+            CURATED_PUTER_MODELS,
+          } from "./src/ai-puter.js";
+          import {
+            classifyAiError,
+            tripCircuitBreaker,
+            getProviderHealth,
+            resetCircuitBreaker,
+            buildFailoverChain,
+          } from "./src/ai-router.js";
+          import {
+            generateCodeVerifier,
+            generateCodeChallenge,
+            buildOpenRouterAuthUrl,
+          } from "./src/ai-oauth.js";
+
+          // Bundle skeleton + sandbox isolation
+          const skeleton = createEmptySkeleton({ name: "CI Lang" });
+          assert.equal(validateBundle(skeleton).valid, true);
+          const iso = runBundleSync({
+            compilerCode: "export function compile(src){ return { ok: true, code: src, tokens: [], ast: [], lineMap: {}, error: null }; }",
+            runtimeCode: "export function createRuntime(host){ return { print: (...a) => host.print(...a) }; }",
+            source: 'rt.print(typeof window, typeof document, typeof __TAURI_INTERNALS__);',
+          });
+          assert.equal(iso.ok, true);
+          assert.deepEqual(iso.output, ["undefined undefined undefined"]);
+
+          // Export stripper leaves strings/comments untouched
+          const stripped = stripModuleExports('// export const a = 1;\nconst s = "export function x(){}";\nexport const ok = 42;\nexport { ok as val };');
+          assert.equal(typeof stripped, "string");
+          assert.match(stripped, /\/\/ export const a = 1;/);
+          assert.match(stripped, /"export function x\(\)\{\}"/);
+          assert.match(stripped, /const ok = 42;/);
+
+          // SVG XSS rejection
+          const svg = sanitizeViewDescriptor({
+            type: "svg",
+            title: "Test",
+            width: 100,
+            height: 100,
+            elements: [
+              { tag: "script", attrs: {} },
+              { tag: "rect", attrs: { x: 0, y: 0, width: 10, height: 10, onclick: "alert(1)", href: "javascript:alert(1)" } },
+            ],
+          });
+          assert.equal(svg.elements.length, 1);
+          assert.equal(svg.elements[0].attrs.onclick, undefined);
+          assert.equal(svg.elements[0].attrs.href, undefined);
+
+          // Puter smart default & error classifier
+          assert.equal(DEFAULT_PUTER_MODEL, "google/gemini-3.8-flash");
+          assert.ok(CURATED_PUTER_MODELS.includes("deepseek/deepseek-v4-pro"));
+          assert.equal(classifyAiError({ status: 402, message: "Low balance" }).kind, "billing_exhausted");
+          assert.equal(classifyAiError({ status: 429, message: "Rate limit" }).kind, "rate_limited");
+          assert.equal(classifyAiError({ status: 401, message: "Unauthorized" }).kind, "auth_expired");
+          assert.equal(classifyAiError(new TypeError("Failed to fetch")).kind, "offline_network");
+
+          // Circuit breaker + failover chain
+          resetCircuitBreaker("puter");
+          tripCircuitBreaker("puter", classifyAiError({ status: 402, message: "Low balance" }));
+          assert.equal(getProviderHealth("puter").status, "exhausted");
+          const chain = buildFailoverChain({
+            brain: "auto",
+            isOnline: true,
+            puterSignedIn: true,
+            openRouterConnected: true,
+            triedProviders: new Set(),
+          });
+          assert.ok(!chain.includes("puter"));
+          assert.equal(chain[0], "openrouter");
+          resetCircuitBreaker("puter");
+
+          // PKCE S256
+          const verifier = generateCodeVerifier();
+          const challenge = await generateCodeChallenge(verifier);
+          const expected = crypto.createHash("sha256").update(verifier).digest("base64url");
+          assert.equal(challenge, expected);
+          const authUrl = buildOpenRouterAuthUrl({ callbackUrl: "https://example.com/", codeChallenge: challenge });
+          assert.ok(authUrl.includes("code_challenge_method=S256"));
+          console.log("CI_NODE_CHECKS_PASSED");
+          EOF
+
+      - name: Install Linux Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libgtk-3-dev \
+            libsoup-3.0-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check & test Tauri crate
+        run: |
+          cargo check --manifest-path src-tauri/Cargo.toml
+          cargo test --manifest-path src-tauri/Cargo.toml --lib
+          for skill in requirements-architect compiler-engineer domain-runtime-builder ide-integrator qa-verifier; do
+            test -f "src-tauri/dist/skills/${skill}/SKILL.md" || { echo "Missing bundled src-tauri/dist/skills/${skill}/SKILL.md"; exit 1; }
+          done
+          echo "All 5 SKILL.md files bundled into src-tauri/dist/skills/."
+
+  deploy-pages:
+    name: Deploy GitHub Pages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Stage static web artifact
+        run: |
+          mkdir -p _site
+          cp index.html styles.css .nojekyll _site/
+          cp -r src skills _site/
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
